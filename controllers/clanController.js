@@ -394,8 +394,9 @@ const leave = asyncHandler(async (req, res) => { // klandan çıx
   const clan = await Clan.findById(clanId);
   if (clan && String(clan.leader) === String(req.user._id)) {
     if (clan.memberCount > 1) throw new ApiError(400, 'Lider klandan çıxa bilməz (əvvəl liderliyi başqasına verin və ya klanda tək qalın)');
+    await clanService.releaseClanCommitments(clan._id); // YENİ: açıq döyüş / turnir qeydiyyatı bağlanır
     await Clan.deleteOne({ _id: clan._id }); // tək qalıbsa klanı sil
-    await Promise.all([ClanRequest.deleteMany({ clan: clan._id }), ClanAnnouncement.deleteMany({ clan: clan._id }), ClanHistory.deleteMany({ clan: clan._id })]);
+    await Promise.all([ClanRequest.deleteMany({ clan: clan._id }), ClanAnnouncement.deleteMany({ clan: clan._id }), ClanHistory.deleteMany({ clan: clan._id }), require('../models/ClanItem').deleteMany({ clan: clan._id })]); // YENİ: klan əşyaları da
   } else if (clan) {
     await Clan.updateOne({ _id: clan._id, memberCount: { $gt: 0 } }, { $inc: { memberCount: -1 } });
   }

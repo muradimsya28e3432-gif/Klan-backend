@@ -13,7 +13,10 @@ const paging = { page: z.coerce.number().int().min(1).default(1), limit: z.coerc
 
 // Döyüşə hədiyyə: POST /api/duels/:id/gift (köhnə). Bu router istifadəçiyə birbaşa hədiyyə və kolleksiya üçündür.
 router.get('/catalog', c.catalog); // hədiyyə kataloqu (ad, təsvir, qiymət)
-router.get('/quote', validate({ query: z.object({ category: z.coerce.number().int().min(0).max(9), sub: z.coerce.number().int().min(0).max(9) }) }), c.quote); // YENİ: qiymət, balans, qazanılacaq xal
+router.get('/quote', validate({ query: z.object({ // YENİ: təsdiq pəncərəsi — alıcı, qiymət, balans, qazanılacaq xal
+  category: z.coerce.number().int().min(0).max(9), sub: z.coerce.number().int().min(0).max(9),
+  toUser: objectId.optional(), toClan: objectId.optional(), toDuel: objectId.optional(), side: z.enum(['A', 'B']).optional(),
+}) }), c.quote);
 router.get('/stats', c.stats); // göndərdiyim / aldığım say və dəyər
 router.get('/collection', c.myCollection); // mənim kolleksiyam
 router.get('/received', validate({ query: z.object(paging) }), c.received); // aldıqlarım

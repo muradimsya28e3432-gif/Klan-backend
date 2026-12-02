@@ -41,6 +41,20 @@ function rewards(d) { // mükafat və pul qaydası
   return `${base} Hədiyyələr dəstəkdir: tərəfə xal qazandırır, dəstəkçilərə pul ödənilmir və döyüş ləğv olunmasa geri qaytarılmır. Pul mükafatı yalnız turnirin əvvəlcədən açıqlanan sabit fondundan verilir.`;
 }
 
+function fundOf(d) { // YENİ: "Döyüş fondu" izahı (interfeysdə göstərmək üçün)
+  const mode = d.payoutMode || env.BATTLE_PAYOUT_MODE;
+  const current = (d.scoreA || 0) + (d.scoreB || 0);
+  return {
+    current, // qəpik
+    source: 'Dəstəkçilərin bu döyüşə göndərdiyi hədiyyələrin cəmi.',
+    rule: 'Hər hədiyyə öz qiyməti qədər seçilən tərəfin xalına və fonda əlavə olunur.',
+    usage: mode === 'pool'
+      ? `Döyüş bitəndə platforma payı (${env.COMMISSION_PERCENT}%) çıxılır, qalan məbləğ qalib tərəfin dəstəkçilərinə töhfələrinə mütənasib paylanır; heç-heçədə hamıya qaytarılır.`
+      : 'Fond platforma gəliridir və pula çevrilib dəstəkçilərə paylanmır. Döyüş ləğv olunsa, bütün hədiyyələr göndərənlərə qaytarılır.',
+    refundOnVoid: true,
+  };
+}
+
 function rulesOf(d) { // tam qaydalar
   const format = formatOf(d);
   const tie = d.tournament
@@ -58,9 +72,10 @@ function rulesOf(d) { // tam qaydalar
       ? 'Vaxt bitəndə daha çox xal toplayan tərəf qalib gəlir.'
       : 'Admin döyüşü bitirəndə daha çox xal toplayan tərəf qalib gəlir.',
     tieRule: tie,
-    rating: (d.kind || 'city') === 'city' ? 'Şəhər duelləri Elo reytinqinə təsir etmir, şəhər reytinqində qələbə/məğlubiyyət kimi yazılır.' : 'Nəticə Elo reytinqinə təsir edir (K=32, başlanğıc 1000).',
+    rating: (d.kind || 'city') === 'city' ? 'Şəhər duelləri Elo reytinqinə təsir etmir, şəhər reytinqində qələbə/məğlubiyyət kimi yazılır.' : `Nəticə Elo reytinqinə təsir edir (K=${require('../services/configService').get('rating.k')}, başlanğıc 1000).`, // K admin paneldən dəyişir
     rewards: rewards(d),
     review,
+    fund: fundOf(d), // YENİ: döyüş fondu — mənbəyi, qaydası, cari məbləği, təyinatı
     durationMin: d.durationMin || null,
   };
 }

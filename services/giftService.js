@@ -114,12 +114,43 @@ async function stats(userId) { // qısa göstəricilər
 }
 
 // ---------- YENİ: hədiyyənin qiyməti və nə qazandıracağı (göndərməzdən əvvəl göstərmək üçün) ----------
-async function quote(userId, category, sub) {
+async function recipientOf(userId, me, { toUser, toClan, toDuel, side }) { // YENİ: təsdiq pəncərəsində kimə getdiyi və icazə
+  const tryAssert = async (fn) => { try { await fn(); return { allowed: true, reason: null }; } catch (e) { return { allowed: false, reason: e.message }; } };
+  if (toUser) {
+    if (!mongoose.isValidObjectId(toUser)) throw new ApiError(400, 'Yanlış ID');
+    const u = await User.findOne({ _id: toUser, isBanned: false }).select(USER_FIELDS).lean();
+    if (!u) throw new ApiError(404, 'İstifadəçi tapılmadı');
+    const check = String(u._id) === String(userId) ? { allowed: false, reason: 'Özünüzə hədiyyə göndərə bilməzsiniz' }
+      : await tryAssert(async () => { await blockService.assertCanInteract(userId, u._id); await privacyService.assertAllowed(userId, u._id, 'userGifts'); });
+    return { type: 'user', user: userShape(u), ...check };
+  }
+  if (toClan) {
+    if (!mongoose.isValidObjectId(toClan)) throw new ApiError(400, 'Yanlış ID');
+    const c = await Clan.findById(toClan).select('name logoUrl publicId fundTotal').lean();
+    if (!c) throw new ApiError(404, 'Klan tapılmadı');
+    const own = !!me && !!me.clan && String(me.clan) === String(c._id);
+    return { type: 'clan_fund', clan: { id: c._id, name: c.name, logoUrl: c.logoUrl || '', publicId: c.publicId || null, fundTotal: c.fundTotal || 0 }, allowed: own, reason: own ? null : 'Yalnız öz klanınızın fonduna göndərə bilərsiniz' };
+  }
+  if (toDuel) {
+    if (!mongoose.isValidObjectId(toDuel)) throw new ApiError(400, 'Yanlış ID');
+    const d = await require('../models/Duel').findById(toDuel).select('kind nameA nameB refA refB teamSize rosterA rosterB status endsAt scoreA scoreB').lean();
+    if (!d) throw new ApiError(404, 'Döyüş tapılmadı');
+    const active = d.status === 'active' && (!d.endsAt || d.endsAt > new Date());
+    const check = !active ? { allowed: false, reason: 'Döyüş aktiv deyil' } : side ? await tryAssert(() => require('./duelService').assertCanBack(d, userId, side)) : { allowed: true, reason: null };
+    return { type: 'duel', duel: { id: d._id, kind: d.kind || 'city', side: side || null, sideName: side === 'A' ? d.nameA : side === 'B' ? d.nameB : null, pool: d.scoreA + d.scoreB }, ...check };
+  }
+  return null;
+}
+
+async function quote(userId, category, sub, target = {}) {
   const gift = getGift(category, sub);
   if (!gift) throw new ApiError(400, 'Hədiyyə yanlışdır');
   const me = await User.findById(userId).select('balance clan').lean();
   const balance = me ? me.balance : 0;
+  const recipient = await recipientOf(userId, me, target);
   return {
+    recipient, // YENİ: kimə gedir və göndərmək mümkündürmü
+    canSend: balance >= gift.price && (!recipient || recipient.allowed),
     gift: { category, sub, name: gift.name, description: gift.description, price: gift.price },
     balance, balanceAfter: balance - gift.price, canAfford: balance >= gift.price,
     rewards: {

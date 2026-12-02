@@ -129,9 +129,10 @@ const createDuel = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data: duelService.toDTO(duel) });
 });
 
-const finishDuel = asyncHandler(async (req, res) => { // immediate=true: etiraz müddəti olmadan dərhal yekunlaşdır
-  const data = await duelService.finishDuel(req.params.id, { immediate: !!req.body.immediate });
-  audit(req, 'duel.finish', 'duel', req.params.id, { immediate: !!req.body.immediate });
+const finishDuel = asyncHandler(async (req, res) => { // immediate=true: etiraz müddəti olmadan; void=true: dayandır və ləğv et (hədiyyələr qaytarılır)
+  const { immediate, void: isVoid, reason } = req.body;
+  const data = await duelService.finishDuel(req.params.id, { immediate: !!immediate, void: !!isVoid });
+  audit(req, isVoid ? 'duel.void' : 'duel.finish', 'duel', req.params.id, { immediate: !!immediate, void: !!isVoid, reason: reason || '' });
   res.json({ success: true, data });
 });
 
@@ -226,6 +227,21 @@ const listClans = asyncHandler(async (req, res) => {
 const clanMembers = asyncHandler(async (req, res) => {
   const users = await User.find({ clan: req.params.id }).select('username clanRole clanJoinedAt isBanned level lastActiveAt').sort({ clanJoinedAt: 1 }).limit(500).lean();
   res.json({ success: true, data: users });
+});
+
+const clanRequests = asyncHandler(async (req, res) => { // YENİ: klanın üzvlük müraciətləri
+  const ClanRequest = require('../models/ClanRequest');
+  const { status } = req.valid.query;
+  const items = await ClanRequest.find({ clan: req.params.id, ...(status ? { status } : {}) }).sort({ createdAt: -1 }).limit(200).lean();
+  res.json({ success: true, data: items.map((r) => ({ id: r._id, userId: r.user, username: r.username, status: r.status, createdAt: r.createdAt })) });
+});
+
+const rejectClanRequest = asyncHandler(async (req, res) => { // YENİ: spam / şübhəli müraciəti bağla
+  const ClanRequest = require('../models/ClanRequest');
+  const r = await ClanRequest.findOneAndUpdate({ _id: req.params.id, status: 'pending' }, { $set: { status: 'rejected' } }, { new: true });
+  if (!r) throw new ApiError(404, 'Müraciət tapılmadı və ya artıq cavablandırılıb');
+  audit(req, 'clan.request_reject', 'clan', r.clan, { requestId: r._id, user: r.user, reason: req.body.reason || '' });
+  res.json({ success: true, data: { id: r._id, status: r.status } });
 });
 
 const transferClanLeader = asyncHandler(async (req, res) => {
@@ -421,7 +437,7 @@ module.exports = {
   createDuel, finishDuel, listDisputes, resolveDispute,
   listPayouts, revealPayoutCard, approvePayout, rejectPayout, platformWithdraw, platformWithdrawals, transactions,
   listReports, resolveReport, listContentReports, resolveContentReport,
-  listClans, clanMembers, transferClanLeader, kickClanMember, disbandClan,
+  listClans, clanMembers, clanRequests, rejectClanRequest, transferClanLeader, kickClanMember, disbandClan,
   listShopItems, createShopItem, updateShopItem, listGiftCatalog, updateGift, resetGift, getConfig, updateConfig, resetConfig,
   createTournament, startTournament, cancelTournament,
   listSchedules, createSchedule, updateSchedule, deleteSchedule,

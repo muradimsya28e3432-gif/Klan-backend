@@ -43,7 +43,7 @@ router.post('/duels', P('content'), validate({ body: z.object({ // şəhər duel
   nameA: z.string().trim().min(2).max(30), nameB: z.string().trim().min(2).max(30),
   durationMin: z.number().int().min(5).max(10080).optional(),
 }).strict() }), c.createDuel);
-router.post('/duels/:id/finish', P('content'), validate({ params: idParams, body: z.object({ immediate: z.boolean().optional() }).strict().default({}) }), c.finishDuel);
+router.post('/duels/:id/finish', P('content'), validate({ params: idParams, body: z.object({ immediate: z.boolean().optional(), void: z.boolean().optional(), reason: z.string().trim().max(300).optional() }).strict().default({}) }), c.finishDuel); // void=true: dayandır (hədiyyələr qaytarılır)
 
 router.get('/disputes', P('disputes'), validate({ query: z.object({ ...paging, status: z.enum(['open', 'resolved']).default('open') }) }), c.listDisputes);
 router.post('/battles/:id/resolve', P('disputes'), validate({ params: idParams, body: z.object({
@@ -83,6 +83,8 @@ router.post('/content-reports/:id/resolve', P('reports'), validate({ params: idP
 // ---------- YENİ: klanlar ----------
 router.get('/clans', P('clans.view'), validate({ query: z.object({ ...paging, q: z.string().trim().max(30).optional() }) }), c.listClans);
 router.get('/clans/:id/members', P('clans.view'), validate({ params: idParams }), c.clanMembers);
+router.get('/clans/:id/requests', P('clans.view'), validate({ params: idParams, query: z.object({ status: z.enum(['pending', 'accepted', 'rejected']).optional() }) }), c.clanRequests); // YENİ
+router.post('/clan-requests/:id/reject', P('clans.manage'), validate({ params: idParams, body: reasonBody }), c.rejectClanRequest); // YENİ
 router.post('/clans/:id/transfer', P('clans.manage'), validate({ params: idParams, body: z.object({ userId: objectId }).strict() }), c.transferClanLeader);
 router.post('/clans/:id/members/:userId/kick', P('clans.manage'), validate({ params: z.object({ id: objectId, userId: objectId }) }), c.kickClanMember);
 router.post('/clans/:id/disband', P('clans.manage'), validate({ params: idParams, body: reasonBody }), c.disbandClan);

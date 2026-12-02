@@ -31,8 +31,8 @@ const stats = asyncHandler(async (req, res) => {
 });
 
 const quote = asyncHandler(async (req, res) => { // YENİ: göndərməzdən əvvəl qiymət, balans və qazanılacaq xal
-  const { category, sub } = req.valid.query;
-  res.json({ success: true, data: await giftService.quote(req.user._id, category, sub) });
+  const { category, sub, toUser, toClan, toDuel, side } = req.valid.query; // alıcı: istifadəçi / klan fondu / döyüş tərəfi
+  res.json({ success: true, data: await giftService.quote(req.user._id, category, sub, { toUser, toClan, toDuel, side }) });
 });
 
 const sendClan = asyncHandler(async (req, res) => { // YENİ: klan fonduna hədiyyə

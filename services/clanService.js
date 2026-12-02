@@ -176,10 +176,23 @@ async function adminKick(clanId, userId) { // üzvü klandan çıxar (lider çı
   return { kicked: true };
 }
 
+// YENİ: klan silinəndə açıq qalan öhdəliklər: gözləyən çağırışlar ləğv, gedən döyüşlər ləğv (hədiyyələr qaytarılır), qeydiyyat mərhələsindəki turnirlərdən çıxış
+async function releaseClanCommitments(clanId) {
+  const Duel = require('../models/Duel'); // dairəvi asılılığa qarşı burada
+  const Tournament = require('../models/Tournament');
+  const duelService = require('./duelService');
+  const side = { kind: 'clan', $or: [{ refA: clanId }, { refB: clanId }] };
+  await Duel.updateMany({ ...side, status: 'pending' }, { $set: { status: 'cancelled' } });
+  const live = await Duel.find({ ...side, status: { $in: ['active', 'review', 'disputed', 'settling'] }, tournament: null }).select('_id').lean();
+  for (const d of live) await duelService.finishDuel(d._id, { void: true }).catch((e) => console.error('⚠️ Klan döyüşü ləğvi:', e.message));
+  await Tournament.updateMany({ kind: 'clan', status: 'registration', 'participants.ref': clanId }, { $pull: { participants: { ref: clanId } }, $inc: { participantCount: -1 } });
+}
+
 async function disbandClan(clanId) { // klanı dağıt: üzvlər azad olur, klan və əlaqəli qeydlər silinir
   const clan = await Clan.findById(clanId).select('name');
   if (!clan) throw new ApiError(404, 'Klan tapılmadı');
   const members = await User.find({ clan: clan._id }).select('_id').lean();
+  await releaseClanCommitments(clan._id); // YENİ: gözləyən/gedən döyüşlər və turnir qeydiyyatı bağlanır
   await User.updateMany({ clan: clan._id }, { $set: { clan: null, clanRole: null, clanJoinedAt: null } });
   await Clan.deleteOne({ _id: clan._id });
   const models = ['ClanRequest', 'ClanAnnouncement', 'ClanItem'].map((n) => { try { return require(`../models/${n}`); } catch (e) { return null; } }).filter(Boolean);
@@ -192,6 +205,6 @@ async function disbandClan(clanId) { // klanı dağıt: üzvlər azad olur, klan
 }
 
 module.exports = {
-  updateStreak, adminTransferLeader, adminKick, disbandClan,
+  updateStreak, adminTransferLeader, adminKick, disbandClan, releaseClanCommitments,
   clanLevel, pointsForLevel, genCode, ensurePublicId, addHistory, recordDuelResult, recordClanMatch, recordSeasonResults, checkAchievements, handleBannedLeader,
 };

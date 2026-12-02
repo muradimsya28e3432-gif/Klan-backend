@@ -84,6 +84,13 @@ async function overview() {
     PaymentOrder.aggregate([{ $match: { createdAt: { $gte: since30 } } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
   ]);
   const activeClans = (await User.distinct('clan', { _id: { $in: activeUserIds7 }, clan: { $ne: null } })).length;
+  const [started7d, finished7d, cancelled7d, tStarted7d, tFinished7d] = await Promise.all([ // YENİ: başladılan və tamamlanan yarışlar
+    Duel.countDocuments({ startedAt: { $gte: since7 } }),
+    Duel.countDocuments({ status: 'finished', finishedAt: { $gte: since7 } }),
+    Duel.countDocuments({ status: 'cancelled', updatedAt: { $gte: since7 }, startedAt: { $ne: null } }),
+    require('../models/Tournament').countDocuments({ startedAt: { $gte: since7 } }),
+    require('../models/Tournament').countDocuments({ status: 'finished', finishedAt: { $gte: since7 } }),
+  ]);
   const participants = new Set([...battleUsers.map((x) => String(x._id)), ...giftUsers.map(String)]);
   const pay = Object.fromEntries(payments.map((p) => [p._id, p.n]));
   const repTotal = rep.count + msgRep.count;
@@ -93,7 +100,11 @@ async function overview() {
     dau, wau, mau, stickiness: pct(dau, mau), // DAU / MAU
     retention: { d7: r7, d30: r30 },
     clans: { total: await Clan.countDocuments(), active7d: activeClans },
-    battles: { participants7d: participants.size, participationRate: pct(participants.size, wau) },
+    battles: {
+      started7d, finished7d, cancelled7d, completionRate: pct(finished7d, started7d), // başladılan / tamamlanan döyüşlər
+      tournamentsStarted7d: tStarted7d, tournamentsFinished7d: tFinished7d,
+      participants7d: participants.size, participationRate: pct(participants.size, wau), // iştirak edən unikal istifadəçilər
+    },
     reports: {
       resolved30d: repTotal,
       avgResolutionHours: repTotal ? Math.round((((rep.hours || 0) * rep.count + (msgRep.hours || 0) * msgRep.count) / repTotal) * 10) / 10 : null,
