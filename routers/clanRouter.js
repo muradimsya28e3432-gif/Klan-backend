@@ -19,6 +19,7 @@ const codeLimiter = rateLimit({ windowMs: 10 * 60 * 1000, limit: 10, standardHea
 const writeLimiter = rateLimit({ windowMs: 10 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Çox sürətlisiniz' } }); // elan spamına qarşı
 
 const settingsBody = z.object({
+  name: z.string().trim().min(3).max(24).regex(/^[\p{L}0-9_ ]+$/u, 'Yalnız hərf, rəqəm, _ və boşluq').optional(), // YENİ: klan adını dəyiş
   description: z.string().trim().max(200).optional(),
   rules: z.string().trim().max(1000).optional(),
   logoUrl: urlOrEmpty.optional(),
@@ -59,6 +60,8 @@ router.get('/:id', validate({ params: idParams }), c.getOne); // qısa məlumat
 router.get('/:id/profile', validate({ params: idParams }), c.getProfile); // tam profil
 router.get('/:id/members', validate({ params: idParams }), c.members); // üzvlər + göstəricilər
 router.get('/:id/history', validate({ params: idParams, query: paging.extend({ type: z.enum(['duel', 'tournament', 'season', 'event']).optional() }) }), c.history); // tarixçə (Döyüşlər / Turnirlər / Tarixçə)
+router.get('/:id/battles', validate({ params: idParams, query: paging.extend({ status: z.enum(['active', 'pending', 'finished']).default('active') }) }), c.battles); // YENİ: Döyüşlər bölməsi
+router.get('/:id/tournaments', validate({ params: idParams, query: paging.extend({ status: z.enum(['active', 'finished']).default('active') }) }), c.tournaments); // YENİ: Turnirlər bölməsi
 router.post('/:id/join', validate({ params: idParams }), c.join); // qoşul / istək göndər
 
 module.exports = router; // xaricə verir

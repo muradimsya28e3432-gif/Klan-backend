@@ -4,6 +4,10 @@ const User = require('../models/User'); // istifadəçi
 const ClanRequest = require('../models/ClanRequest'); // qoşulma istəkləri
 const ClanAnnouncement = require('../models/ClanAnnouncement'); // elanlar
 const ClanHistory = require('../models/ClanHistory'); // tarixçə
+const Duel = require('../models/Duel'); // YENİ: klan döyüşləri
+const Tournament = require('../models/Tournament'); // YENİ: klan turnirləri
+const duelService = require('../services/duelService'); // YENİ: döyüş formatı
+const shopService = require('../services/shopService'); // YENİ: üzvlərin kosmetikası
 const clanService = require('../services/clanService'); // klan məntiqi
 const socket = require('../services/socket'); // real vaxt bildirişi
 const { CLAN_ACHIEVEMENTS } = require('../utils/clanAchievements'); // nailiyyət kataloqu
@@ -13,6 +17,18 @@ const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
 const MAX_MEMBERS = 500; // klanda maksimum üzv
 const TAKEN_MSG = 'Oyunçu artıq başqa klandadır'; // accept zamanı yarış vəziyyəti mesajı
+const PLAYED = { $or: [{ wins: { $gt: 0 } }, { losses: { $gt: 0 } }, { draws: { $gt: 0 } }] }; // ən az 1 döyüş keçirən klanlar
+const clanBattleFilter = (clanId) => ({ kind: 'clan', $or: [{ refA: clanId }, { refB: clanId }] }); // klanın iştirak etdiyi döyüşlər
+
+const trophyDTO = (t) => ({ // YENİ: mövsüm və turnir kuboku ayrılır
+  kind: t.kind || 'season', season: t.season ?? null, tournament: t.tournament || null, place: t.place, name: t.name, earnedAt: t.earnedAt,
+});
+
+const battleDTO = (d, clanId) => { // klanın baxışından döyüş
+  const side = String(d.refA) === String(clanId) ? 'A' : 'B';
+  const result = d.status !== 'finished' ? null : d.winner === 'draw' ? 'draw' : d.winner === side ? 'win' : 'loss';
+  return { ...duelService.toDTO(d), mySide: side, opponent: side === 'A' ? d.nameB : d.nameA, result, ratingDelta: side === 'A' ? d.ratingDeltaA ?? null : d.ratingDeltaB ?? null };
+};
 
 const toDTO = (c) => ({ // siyahı formatı (köhnə sahələr saxlanılıb)
   id: c._id, publicId: c.publicId || null, name: c.name, memberCount: c.memberCount,
@@ -50,40 +66,74 @@ async function notifyManagers(clan, event, data) { // lider + köməkçi + zabit
   new Set([String(clan.leader), ...staff.map((u) => String(u._id))]).forEach((id) => socket.emitToUser(id, event, data));
 }
 
-async function buildProfile(clan, viewer) { // tam klan profili
+async function buildProfile(clan, viewer) { // tam klan profili (üst hissə, statistika, nişanlar, alt bölmələr)
   await clanService.ensurePublicId(clan);
   const owned = await clanService.checkAchievements(clan);
   const isMember = !!viewer.clan && String(viewer.clan) === String(clan._id);
   const role = isMember ? roleOf(clan, viewer) : null;
   const perms = role ? permissionsOf(role) : {};
-  const [rank, totalRank, leader, pending, topUsers, recent] = await Promise.all([
+  const games = (clan.wins || 0) + (clan.losses || 0) + (clan.draws || 0);
+  const rating = clan.rating ?? 1000;
+  const [rank, totalRank, ratingRank, leader, pending, topUsers, recent, activeBattles, pendingBattles, tournamentsNow] = await Promise.all([
     Clan.countDocuments({ points: { $gt: clan.points } }), // mövsüm yeri
     Clan.countDocuments({ totalPoints: { $gt: clan.totalPoints } }), // ümumi yer
-    User.findById(clan.leader).select('username').lean(),
+    games ? Clan.countDocuments({ ...PLAYED, rating: { $gt: rating } }) : null, // YENİ: reytinq yeri (yalnız döyüş keçirənlər arasında)
+    User.findById(clan.leader).select('username avatarUrl').lean(),
     !viewer.clan ? ClanRequest.exists({ clan: clan._id, user: viewer._id, status: 'pending' }) : null, // yalnız klansız oyunçu üçün
-    User.find({ clan: clan._id, isBanned: false }).sort({ seasonPoints: -1 }).limit(5).select('username level seasonPoints clanRole').lean(), // ən yaxşı 5 üzv
+    User.find({ clan: clan._id, isBanned: false }).sort({ seasonPoints: -1 }).limit(5).select('username avatarUrl level seasonPoints clanRole equipped').lean(), // ən yaxşı 5 üzv
     ClanHistory.find({ clan: clan._id }).sort({ createdAt: -1 }).limit(5).lean(), // son 5 hadisə
+    Duel.countDocuments({ ...clanBattleFilter(clan._id), status: { $in: ['active', 'settling'] } }), // YENİ: gedən döyüşlər
+    isMember ? Duel.countDocuments({ ...clanBattleFilter(clan._id), status: 'pending', expiresAt: { $gt: new Date() } }) : 0, // YENİ: gözləyən çağırışlar (yalnız üzvlər)
+    Tournament.countDocuments({ kind: 'clan', status: { $in: ['registration', 'running'] }, 'participants.ref': clan._id }), // YENİ: aktiv turnirlər
   ]);
   const level = clanService.clanLevel(clan.totalPoints);
-  const games = clan.wins + clan.losses + clan.draws;
+  const trophies = (clan.trophies || []).map(trophyDTO);
   const inviteValid = clan.inviteCode && (!clan.inviteExpiresAt || clan.inviteExpiresAt > new Date());
+  const canJoin = !viewer.clan && !pending && clan.joinPolicy !== 'closed' && clan.memberCount < MAX_MEMBERS && viewer.level >= clan.minLevel;
   return {
+    // ---------- Üst hissə ----------
     id: clan._id, publicId: clan.publicId, name: clan.name, description: clan.description, rules: clan.rules,
     logoUrl: clan.logoUrl, coverUrl: clan.coverUrl, joinPolicy: clan.joinPolicy, minLevel: clan.minLevel,
-    leader: leader ? leader.username : null, leaderId: clan.leader, createdAt: clan.createdAt,
-    level, levelFrom: clanService.pointsForLevel(level), levelTo: clanService.pointsForLevel(level + 1), // proqres zolağı üçün
+    leader: leader ? leader.username : null, leaderId: clan.leader, leaderAvatarUrl: leader ? leader.avatarUrl || '' : '', createdAt: clan.createdAt,
     memberCount: clan.memberCount, maxMembers: MAX_MEMBERS,
+    joinButton: { // YENİ: qoşulma düyməsinin vəziyyəti
+      visible: !isMember,
+      action: isMember ? null : clan.joinPolicy === 'open' ? 'join' : clan.joinPolicy === 'request' ? 'request' : 'code',
+      enabled: canJoin || (!viewer.clan && clan.joinPolicy === 'closed'),
+      reason: isMember ? null : viewer.clan ? 'Artıq başqa klandasınız' : pending ? 'Müraciətiniz gözləyir'
+        : clan.memberCount >= MAX_MEMBERS ? 'Klan doludur' : viewer.level < clan.minLevel ? `Ən az ${clan.minLevel}-ci səviyyə lazımdır`
+          : clan.joinPolicy === 'closed' ? 'Yalnız dəvət kodu ilə' : null,
+    },
+    // ---------- Statistika ----------
+    level, levelFrom: clanService.pointsForLevel(level), levelTo: clanService.pointsForLevel(level + 1), // proqres zolağı üçün
     stats: {
       points: clan.points, totalPoints: clan.totalPoints, rank: rank + 1, totalRank: totalRank + 1,
-      wins: clan.wins, losses: clan.losses, draws: clan.draws, winRate: games ? Math.round((clan.wins / games) * 100) : 0,
+      rating, ratingRank: ratingRank === null ? null : ratingRank + 1, // YENİ: Elo reytinqi və yeri
+      wins: clan.wins, losses: clan.losses, draws: clan.draws, games, winRate: games ? Math.round((clan.wins / games) * 100) : 0,
     },
-    topMembers: topUsers.map((u) => ({ id: u._id, username: u.username, level: u.level, role: roleOf(clan, u), points: u.seasonPoints })),
-    recentHistory: recent.map((h) => ({ id: h._id, type: h.type, title: h.title, result: h.result, points: h.points, createdAt: h.createdAt })),
-    trophies: (clan.trophies || []).map((t) => ({ season: t.season, place: t.place, name: t.name, earnedAt: t.earnedAt })),
+    // ---------- Nişanlar ----------
+    badges: { // YENİ
+      level,
+      seasonTrophies: trophies.filter((t) => t.kind === 'season').length,
+      tournamentTrophies: trophies.filter((t) => t.kind === 'tournament').length,
+      championships: trophies.filter((t) => t.place === 1).length,
+      achievementsUnlocked: owned.length, achievementsTotal: CLAN_ACHIEVEMENTS.length,
+    },
+    trophies,
     achievements: CLAN_ACHIEVEMENTS.map((a) => ({ code: a.code, name: a.name, description: a.description, unlocked: owned.includes(a.code) })),
+    // ---------- Alt bölmələr üçün qısa məlumat ----------
+    topMembers: topUsers.map((u) => ({ id: u._id, username: u.username, avatarUrl: u.avatarUrl || '', level: u.level, role: roleOf(clan, u), points: u.seasonPoints, cosmetics: shopService.cosmeticsOf(u) })),
+    recentHistory: recent.map((h) => ({ id: h._id, type: h.type, title: h.title, result: h.result, points: h.points, createdAt: h.createdAt })),
+    sections: { // YENİ: Üzvlər / Döyüşlər / Turnirlər / Çat / Tarixçə / Parametrlər
+      members: { count: clan.memberCount },
+      battles: { active: activeBattles, pending: pendingBattles },
+      tournaments: { active: tournamentsNow },
+      chat: { available: isMember },
+      history: { available: true },
+      settings: { available: !!perms.editSettings },
+    },
     viewer: {
-      isMember, role, permissions: perms, pending: !!pending,
-      canJoin: !viewer.clan && !pending && clan.joinPolicy !== 'closed' && clan.memberCount < MAX_MEMBERS && viewer.level >= clan.minLevel,
+      isMember, role, permissions: perms, pending: !!pending, canJoin,
       invite: perms.invite && inviteValid ? { code: clan.inviteCode, link: inviteLink(clan.inviteCode), expiresAt: clan.inviteExpiresAt || null } : null, // yalnız səlahiyyətlilər görür
     },
   };
@@ -138,10 +188,14 @@ const create = asyncHandler(async (req, res) => { // klan yarat
 const updateSettings = asyncHandler(async (req, res) => { // klan parametrləri (yalnız lider)
   const { clan, role } = await loadMyClan(req);
   need(role, 'editSettings');
-  const allowed = ['description', 'rules', 'logoUrl', 'coverUrl', 'joinPolicy', 'minLevel'];
-  const set = {};
-  for (const k of allowed) if (req.body[k] !== undefined) set[k] = req.body[k];
-  await Clan.updateOne({ _id: clan._id }, { $set: set });
+  const allowed = ['name', 'description', 'rules', 'logoUrl', 'coverUrl', 'joinPolicy', 'minLevel']; // YENİ: ad da dəyişə bilər
+  for (const k of allowed) if (req.body[k] !== undefined) clan[k] = req.body[k];
+  try {
+    await clan.save(); // save: nameLower avtomatik yenilənir (pre-validate)
+  } catch (e) {
+    if (e.code === 11000) throw new ApiError(409, 'Bu klan adı artıq mövcuddur');
+    throw e;
+  }
   const fresh = await Clan.findById(clan._id);
   socket.emitToClan(String(clan._id), 'clan:updated', { clanId: clan._id });
   res.json({ success: true, data: await buildProfile(fresh, req.user) });
@@ -274,10 +328,11 @@ const members = asyncHandler(async (req, res) => { // üzvlər: rol + fərdi gö
   const clan = await Clan.findById(req.params.id).select('leader').lean();
   if (!clan) throw new ApiError(404, 'Klan tapılmadı');
   const users = await User.find({ clan: req.params.id, isBanned: false }).sort({ seasonPoints: -1 }).limit(200)
-    .select('username level xp seasonPoints duelWins giftCount totalGifted clanRole clanJoinedAt').lean();
+    .select('username avatarUrl level xp seasonPoints duelWins battleWins rating giftCount totalGifted clanRole clanJoinedAt equipped').lean();
   const data = users.map((u) => ({
-    id: u._id, username: u.username, level: u.level, role: roleOf(clan, u), seasonPoints: u.seasonPoints,
-    duelWins: u.duelWins, giftCount: u.giftCount, totalGifted: u.totalGifted, joinedAt: u.clanJoinedAt || null,
+    id: u._id, username: u.username, avatarUrl: u.avatarUrl || '', level: u.level, role: roleOf(clan, u), seasonPoints: u.seasonPoints,
+    duelWins: u.duelWins, battleWins: u.battleWins || 0, rating: u.rating ?? 1000, giftCount: u.giftCount, totalGifted: u.totalGifted,
+    joinedAt: u.clanJoinedAt || null, cosmetics: shopService.cosmeticsOf(u),
   }));
   data.sort((a, b) => RANK[b.role] - RANK[a.role] || b.seasonPoints - a.seasonPoints); // əvvəl rütbə, sonra xal
   res.json({ success: true, data });
@@ -392,7 +447,48 @@ const history = asyncHandler(async (req, res) => { // döyüş / turnir / mövs�
   res.json({ success: true, data: items.map((h) => ({ id: h._id, type: h.type, title: h.title, result: h.result, points: h.points, data: h.data, createdAt: h.createdAt })) });
 });
 
+// ---------- YENİ: Döyüşlər və Turnirlər bölmələri ----------
+
+const battles = asyncHandler(async (req, res) => { // klanın döyüşləri: active | pending | finished
+  const { status, page, limit } = req.valid.query;
+  const clanId = req.params.id;
+  if (!(await Clan.exists({ _id: clanId }))) throw new ApiError(404, 'Klan tapılmadı');
+  const isMember = !!req.user.clan && String(req.user.clan) === String(clanId);
+  if (status === 'pending' && !isMember) throw new ApiError(403, 'Gözləyən çağırışları yalnız klan üzvləri görə bilər');
+  const filter = {
+    ...clanBattleFilter(clanId),
+    ...(status === 'active' ? { status: { $in: ['active', 'settling'] } } : status === 'pending' ? { status: 'pending', expiresAt: { $gt: new Date() } } : { status: 'finished' }),
+  };
+  const sort = status === 'finished' ? { finishedAt: -1 } : status === 'active' ? { endsAt: 1 } : { createdAt: -1 };
+  const items = await Duel.find(filter).sort(sort).skip((page - 1) * limit).limit(limit);
+  res.json({ success: true, data: items.map((d) => battleDTO(d, clanId)) });
+});
+
+const tournaments = asyncHandler(async (req, res) => { // klanın turnirləri: active (qeydiyyat + gedən) | finished
+  const { status, page, limit } = req.valid.query;
+  const clanId = req.params.id;
+  if (!(await Clan.exists({ _id: clanId }))) throw new ApiError(404, 'Klan tapılmadı');
+  const filter = { kind: 'clan', 'participants.ref': clanId, status: status === 'active' ? { $in: ['registration', 'running'] } : 'finished' };
+  const items = await Tournament.find(filter).sort(status === 'active' ? { startsAt: 1, createdAt: -1 } : { finishedAt: -1 })
+    .skip((page - 1) * limit).limit(limit).select('-matches').lean();
+  const history = status === 'finished' // yer məlumatı tarixçədən
+    ? await ClanHistory.find({ clan: clanId, type: 'tournament', refId: { $in: items.map((t) => String(t._id)) } }).select('refId data').lean()
+    : [];
+  const placeOf = new Map(history.map((h) => [h.refId, h.data && h.data.place]));
+  res.json({ success: true, data: items.map((t) => {
+    const me = t.participants.find((p) => String(p.ref) === String(clanId));
+    return {
+      id: t._id, name: t.name, period: t.period || 'once', size: t.size, status: t.status, participantCount: t.participantCount,
+      startsAt: t.startsAt || null, startedAt: t.startedAt || null, finishedAt: t.finishedAt || null, currentRound: t.currentRound, rounds: t.rounds,
+      seed: me ? me.seed ?? null : null,
+      place: t.status === 'finished' ? (placeOf.get(String(t._id)) ?? (t.winner && String(t.winner.ref) === String(clanId) ? 1 : t.runnerUp && String(t.runnerUp.ref) === String(clanId) ? 2 : null)) : null,
+      winner: t.winner ? t.winner.name : null,
+    };
+  }) });
+});
+
 module.exports = {
+  battles, tournaments,
   list, getOne, getProfile, myClan, create, updateSettings, join, joinByCode, previewInvite, createInvite, revokeInvite, leave,
   incomingRequests, myRequests, cancelRequest, acceptRequest, rejectRequest,
   members, setRole, transferLeadership, kick,

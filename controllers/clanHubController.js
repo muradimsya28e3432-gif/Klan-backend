@@ -37,13 +37,17 @@ const stats = asyncHandler(async (req, res) => { // klan statistikası
   const clanId = needClan(req);
   const clan = await Clan.findById(clanId).populate('leader', 'username').lean();
   if (!clan) throw new ApiError(404, 'Klan tapılmadı');
-  const [rank, top] = await Promise.all([
+  const games = (clan.wins || 0) + (clan.losses || 0) + (clan.draws || 0);
+  const [rank, ratingRank, top] = await Promise.all([
     Clan.countDocuments({ points: { $gt: clan.points } }), // məndən yüksək xallı klanlar
+    games ? Clan.countDocuments({ $or: [{ wins: { $gt: 0 } }, { losses: { $gt: 0 } }, { draws: { $gt: 0 } }], rating: { $gt: clan.rating ?? 1000 } }) : null, // YENİ
     User.find({ clan: clanId, isBanned: false }).sort({ seasonPoints: -1 }).limit(5).select('username seasonPoints').lean(),
   ]);
   res.json({ success: true, data: {
-    id: clan._id, name: clan.name, leader: clan.leader ? clan.leader.username : null, memberCount: clan.memberCount,
+    id: clan._id, publicId: clan.publicId || null, name: clan.name, leader: clan.leader ? clan.leader.username : null, memberCount: clan.memberCount,
     points: clan.points, totalPoints: clan.totalPoints, rank: rank + 1,
+    rating: clan.rating ?? 1000, ratingRank: ratingRank === null ? null : ratingRank + 1, // YENİ: reytinq
+    wins: clan.wins || 0, losses: clan.losses || 0, draws: clan.draws || 0, games, winRate: games ? Math.round((clan.wins / games) * 100) : 0, // YENİ
     topMembers: top.map((u) => ({ id: u._id, username: u.username, points: u.seasonPoints })),
   } });
 });
