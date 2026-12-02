@@ -9,6 +9,7 @@ const { xpForLevel } = require('../services/progressionService'); // səviyyə d
 const seasonService = require('../services/seasonService'); // mövsüm
 const shopService = require('../services/shopService'); // YENİ: kosmetika
 const clanService = require('../services/clanService'); // klan səviyyəsi
+const cityService = require('../services/cityService'); // YENİ: şəhər reytinqi
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
 const myProgress = asyncHandler(async (req, res) => {
@@ -87,9 +88,14 @@ const leaderboardTeams = asyncHandler(async (req, res) => { // YENİ: komanda (q
   })) });
 });
 
+const leaderboardCities = asyncHandler(async (req, res) => { // YENİ: şəhər reytinqi (duellər + oyunçular)
+  const { by, limit } = req.valid.query;
+  res.json({ success: true, data: await cityService.leaderboard(by, limit) });
+});
+
 const season = asyncHandler(async (req, res) => {
   const [active, past] = await Promise.all([seasonService.getActive(), seasonService.listSeasons(5)]);
   res.json({ success: true, data: { active: { number: active.number, startedAt: active.startedAt }, past: past.filter((s) => s.status === 'ended') } });
 });
 
-module.exports = { myProgress, achievements, leaderboardUsers, leaderboardClans, leaderboardTeams, season };
+module.exports = { myProgress, achievements, leaderboardUsers, leaderboardClans, leaderboardTeams, leaderboardCities, season };

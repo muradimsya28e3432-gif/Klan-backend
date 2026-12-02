@@ -9,7 +9,7 @@ const router = express.Router();
 router.use(protect);
 
 const buyLimiter = rateLimit({ windowMs: 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Çox sürətlisiniz' } });
-const TYPE = z.enum(['frame', 'badge', 'nameColor', 'title', 'bubble']);
+const TYPE = z.enum(['avatar', 'frame', 'badge', 'nameColor', 'title', 'bubble']);
 
 router.get('/', validate({ query: z.object({ type: TYPE.optional() }) }), c.catalog); // vitrin
 router.get('/inventory', c.inventory); // aldıqlarım

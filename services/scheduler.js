@@ -1,9 +1,13 @@
-// Fon taymeri: vaxtı bitən döyüşləri bitirir, çağırışları bağlayır, turnirləri başladır/irəlilədir, mağaza keşini yeniləyir
+// Fon taymeri: vaxtı bitən döyüşləri bitirir, çağırışları bağlayır, təkrarlanan turnirləri yaradır, turnirləri başladır/irəlilədir, mağaza keşini yeniləyir
 const Duel = require('../models/Duel'); // döyüşlər
 const duelService = require('./duelService'); // bitirmə
 const battleService = require('./battleService'); // çağırışlar
 const tournamentService = require('./tournamentService'); // turnirlər
 const shopService = require('./shopService'); // mağaza keşi
+const scheduleService = require('./scheduleService'); // təkrarlanan turnirlər
+const idService = require('./idService'); // köhnə istifadəçilərə görünən ID
+const clanService = require('./clanService'); // köhnə klanlara görünən ID
+const Clan = require('../models/Clan'); // klan
 
 let timer = null;
 let busy = false; // əvvəlki addım bitməyibsə yenisi başlamasın
@@ -24,7 +28,13 @@ async function tick() {
       const stuck = await Duel.find({ status: 'settling', updatedAt: { $lte: new Date(now.getTime() - 60000) } }).select('_id').limit(20).lean();
       for (const d of stuck) await duelService.finishDuel(d._id).catch((e) => console.error('⚠️ Hesablaşma bərpası:', e.message));
     });
+    await step('turnir cədvəlləri', () => scheduleService.tick()); // gündəlik / həftəlik / aylıq / mövsümi
     await step('turnirlər', () => tournamentService.tick());
+    await step('istifadəçi ID-ləri', () => idService.backfillUserIds(200));
+    await step('klan ID-ləri', async () => { // axtarışda K... ilə tapılsın
+      const clans = await Clan.find({ $or: [{ publicId: { $exists: false } }, { publicId: null }] }).select('_id publicId').limit(100);
+      for (const c of clans) await clanService.ensurePublicId(c);
+    });
     await step('mağaza keşi', () => shopService.refreshCache());
   } finally {
     busy = false;

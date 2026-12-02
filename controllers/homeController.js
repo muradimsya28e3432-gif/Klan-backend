@@ -5,7 +5,9 @@ const Tournament = require('../models/Tournament'); // YENİ: turnirlər
 const Friendship = require('../models/Friendship'); // dostluq istəkləri
 const ClanRequest = require('../models/ClanRequest'); // klan istəkləri
 const duelService = require('../services/duelService'); // duel
-const battleService = require('../services/battleService'); // YENİ: çağırışlar
+const battleService = require('../services/battleService'); // çağırışlar
+const newsService = require('../services/newsService'); // YENİ: yeniliklər
+const cityService = require('../services/cityService'); // YENİ: top şəhərlər
 const seasonService = require('../services/seasonService'); // mövsüm
 const { xpForLevel } = require('../services/progressionService'); // səviyyə düsturu
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
@@ -13,7 +15,7 @@ const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bir sorğuda
   const uid = req.user._id;
 
-  const [duel, me, season, topPlayers, topClans, recentDuels, totalUsers, friendRequests, myLedClan, battleInvites, myBattles, liveBattles, tournaments] = await Promise.all([
+  const [duel, me, season, topPlayers, topClans, recentDuels, totalUsers, friendRequests, myLedClan, battleInvites, myBattles, liveBattles, tournaments, news, topCities] = await Promise.all([
     duelService.getActiveDuel(), // aktiv şəhər dueli
     User.findById(uid).select('balance xp level seasonPoints duelWins giftCount friendsCount rating battleWins'),
     seasonService.getActive(),
@@ -26,7 +28,9 @@ const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bi
     battleService.incomingCount(req.user), // YENİ: gələn döyüş çağırışları
     battleService.mineFilter(req.user).then((f) => Duel.find({ ...f, status: 'active' }).sort({ endsAt: 1 }).limit(5)), // YENİ: mənim aktiv döyüşlərim
     Duel.find({ kind: { $in: ['user', 'clan', 'team'] }, status: 'active' }).sort({ endsAt: 1 }).limit(5), // YENİ: canlı döyüşlər
-    Tournament.find({ status: { $in: ['registration', 'running'] } }).sort({ status: 1, startsAt: 1, createdAt: -1 }).limit(3).select('name kind size status participantCount startsAt currentRound rounds').lean(), // YENİ
+    Tournament.find({ status: { $in: ['registration', 'running'] } }).sort({ status: 1, startsAt: 1, createdAt: -1 }).limit(3).select('name kind size status period participantCount startsAt currentRound rounds').lean(),
+    newsService.latest(3), // YENİ: son yeniliklər (sancılanlar əvvəl)
+    cityService.leaderboard('wins', 3), // YENİ: top 3 şəhər
   ]);
 
   const [seasonRank, clanRequests] = await Promise.all([
@@ -47,7 +51,9 @@ const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bi
     recentDuels,
     myBattles: myBattles.map(duelService.toDTO),
     liveBattles: liveBattles.map(duelService.toDTO),
-    tournaments: tournaments.map((t) => ({ id: t._id, name: t.name, kind: t.kind, size: t.size, status: t.status, participantCount: t.participantCount, startsAt: t.startsAt || null, currentRound: t.currentRound, rounds: t.rounds })),
+    news,
+    topCities,
+    tournaments: tournaments.map((t) => ({ id: t._id, name: t.name, kind: t.kind, size: t.size, status: t.status, period: t.period || 'once', participantCount: t.participantCount, startsAt: t.startsAt || null, currentRound: t.currentRound, rounds: t.rounds })),
     stats: { totalUsers },
     notifications: { friendRequests, clanRequests, battleInvites, total: friendRequests + clanRequests + battleInvites },
   } });

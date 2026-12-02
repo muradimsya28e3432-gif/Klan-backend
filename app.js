@@ -43,7 +43,10 @@ app.use('/api/clans', require('./routers/clanRouter')); // klanlar
 app.use('/api/duels', require('./routers/duelRouter')); // döyüşlər + hədiyyələr (bütün növlər)
 app.use('/api/battles', require('./routers/battleRouter')); // YENİ: fərdi və klan döyüşləri (çağırış / qəbul)
 app.use('/api/tournaments', require('./routers/tournamentRouter')); // YENİ: turnirlər
-app.use('/api/shop', require('./routers/shopRouter')); // YENİ: virtual mağaza
+app.use('/api/shop', require('./routers/shopRouter')); // virtual mağaza
+app.use('/api/gifts', require('./routers/giftRouter')); // YENİ: birbaşa hədiyyələr, kolleksiya, tarixçə
+app.use('/api/community', require('./routers/communityRouter')); // YENİ: icma (paylaşım, şərh, reaksiya)
+app.use('/api/news', require('./routers/newsRouter')); // YENİ: yeniliklər
 app.use('/api/chat', require('./routers/chatRouter')); // mesajlar
 app.use('/api/groups', require('./routers/groupRouter')); // qrup çatları
 app.use('/api/blocks', require('./routers/blockRouter')); // bloklama

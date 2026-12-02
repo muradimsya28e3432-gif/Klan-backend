@@ -5,7 +5,10 @@ const revenueService = require('../services/revenueService'); // platforma gəli
 const reportService = require('../services/reportService'); // mesaj şikayətləri
 const clanService = require('../services/clanService'); // YENİ: bloklanan liderin klanı
 const shopService = require('../services/shopService'); // YENİ: mağaza idarəsi
-const tournamentService = require('../services/tournamentService'); // YENİ: turnir idarəsi
+const tournamentService = require('../services/tournamentService'); // turnir idarəsi
+const scheduleService = require('../services/scheduleService'); // YENİ: təkrarlanan turnirlər
+const newsService = require('../services/newsService'); // YENİ: yeniliklər
+const communityService = require('../services/communityService'); // YENİ: icma moderasiyası
 const socket = require('../services/socket'); // socket
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
@@ -110,10 +113,50 @@ const cancelTournament = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await tournamentService.cancel(req.params.id, req.user._id) });
 });
 
+// ---------- YENİ: turnir cədvəlləri (gündəlik / həftəlik / aylıq / mövsümi) ----------
+const listSchedules = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await scheduleService.list() });
+});
+const createSchedule = asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, data: await scheduleService.create(req.user._id, req.body) });
+});
+const updateSchedule = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await scheduleService.update(req.user._id, req.params.id, req.body) });
+});
+const deleteSchedule = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await scheduleService.remove(req.user._id, req.params.id) });
+});
+
+// ---------- YENİ: yeniliklər ----------
+const listNews = asyncHandler(async (req, res) => {
+  const { page, limit } = req.valid.query;
+  res.json({ success: true, data: await newsService.adminList(page, limit) });
+});
+const createNews = asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, data: await newsService.create(req.user._id, req.body) });
+});
+const updateNews = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await newsService.update(req.user._id, req.params.id, req.body) });
+});
+const deleteNews = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await newsService.remove(req.user._id, req.params.id) });
+});
+
+// ---------- YENİ: icma moderasiyası ----------
+const deletePost = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await communityService.deletePost(req.user, req.params.id) });
+});
+const deleteComment = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await communityService.deleteComment(req.user, req.params.id) });
+});
+
 module.exports = {
   stats, listUsers, ban: setBan(true), unban: setBan(false), createDuel, finishDuel,
   listPayouts, revealPayoutCard, approvePayout, rejectPayout, platformWithdraw, platformWithdrawals,
   listReports, resolveReport,
   listShopItems, createShopItem, updateShopItem,
   createTournament, startTournament, cancelTournament,
+  listSchedules, createSchedule, updateSchedule, deleteSchedule,
+  listNews, createNews, updateNews, deleteNews,
+  deletePost, deleteComment,
 };

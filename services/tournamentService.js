@@ -33,7 +33,7 @@ function seedOrder(size) { // standart püşk: 1 və 2 yalnız finalda qarşıla
 
 const placeOf = (p) => (p ? { id: p.ref, name: p.name } : null);
 const toDTO = (t) => ({
-  id: t._id, name: t.name, kind: t.kind, size: t.size, status: t.status, matchMinutes: t.matchMinutes,
+  id: t._id, name: t.name, kind: t.kind, size: t.size, status: t.status, period: t.period || 'once', season: t.season ?? null, matchMinutes: t.matchMinutes,
   startsAt: t.startsAt || null, prizeXp: t.prizeXp, minLevel: t.minLevel, participantCount: t.participantCount,
   rounds: t.rounds, currentRound: t.currentRound, winner: placeOf(t.winner), runnerUp: placeOf(t.runnerUp),
   startedAt: t.startedAt || null, finishedAt: t.finishedAt || null, createdAt: t.createdAt,
@@ -41,8 +41,8 @@ const toDTO = (t) => ({
 
 // ---------- Oxuma ----------
 
-async function list({ status, kind, page = 1, limit = 20 }) {
-  const filter = { ...(status ? { status } : {}), ...(kind ? { kind } : {}) };
+async function list({ status, kind, period, page = 1, limit = 20 }) { // period: once | daily | weekly | monthly | season
+  const filter = { ...(status ? { status } : {}), ...(kind ? { kind } : {}), ...(period ? (period === 'once' ? { period: { $in: ['once', null] } } : { period }) : {}) };
   const items = await Tournament.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).select('-participants -matches').lean();
   return items.map(toDTO);
 }
@@ -80,6 +80,7 @@ async function create(adminId, body) {
   const t = await Tournament.create({
     name: body.name, kind: body.kind, size: body.size, matchMinutes: body.matchMinutes, prizeXp: body.prizeXp, minLevel: body.minLevel,
     startsAt: body.startsAt ? new Date(body.startsAt) : null, createdBy: adminId,
+    period: body.period || 'once', schedule: body.schedule || null, season: body.season ?? null, // cədvəldən yaradılanda
   });
   console.warn(`🏆 AUDIT: admin ${adminId} turnir yaratdı ${t._id}`);
   socket.emitGlobal('tournament:created', toDTO(t));

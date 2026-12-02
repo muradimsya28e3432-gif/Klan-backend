@@ -14,6 +14,7 @@ router.get('/achievements', c.achievements); // nailiyyət + mövsüm və turnir
 router.get('/season', c.season);
 router.get('/leaderboard/users', validate({ query: z.object({ by: z.enum(['season', 'level', 'gifted', 'rating', 'battles']).default('season'), limit }) }), c.leaderboardUsers);
 router.get('/leaderboard/teams', validate({ query: z.object({ by: z.enum(['rating', 'wins']).default('rating'), limit }) }), c.leaderboardTeams); // YENİ: komandalar
+router.get('/leaderboard/cities', validate({ query: z.object({ by: z.enum(['wins', 'points', 'players', 'season']).default('wins'), limit }) }), c.leaderboardCities); // YENİ: şəhərlər
 router.get('/leaderboard/clans', validate({ query: z.object({ by: z.enum(['season', 'total', 'rating']).default('season'), limit }) }), c.leaderboardClans);
 
 module.exports = router;

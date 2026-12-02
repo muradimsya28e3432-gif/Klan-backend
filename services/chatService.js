@@ -2,6 +2,7 @@ const Message = require('../models/Message'); // mesaj
 const User = require('../models/User'); // istifadəçi
 const ChatGroup = require('../models/ChatGroup'); // qrup
 const blockService = require('./blockService'); // bloklama
+const privacyService = require('./privacyService'); // YENİ: "kim mesaj yaza bilər" parametri
 const socket = require('./socket'); // canlı yayım
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 
@@ -17,7 +18,9 @@ async function sendPrivate(user, to, text) { // şəxsi mesaj
   const toId = String(to || '');
   if (!ID_RE.test(toId) || toId === String(user._id)) throw new ApiError(400, 'Alıcı yanlışdır');
   if (!(await User.exists({ _id: toId, isBanned: false }))) throw new ApiError(404, 'İstifadəçi tapılmadı');
-  await blockService.assertCanInteract(user._id, toId); // hər iki istiqamətdə blok yoxlaması
+  await blockService.assertCanInteract(user._id, toId); // hər iki istiqamətdə blok
+  const replying = await Message.exists({ type: 'private', sender: toId, recipient: user._id }); // qarşı tərəf əvvəl yazıbsa cavab vermək olar
+  if (!replying) await privacyService.assertAllowed(user._id, toId, 'privateMessages'); // YENİ: məxfilik
   const dto = await Message.post({ sender: user._id, senderName: user.username, recipient: toId, text });
   socket.emitToUser(toId, 'chat:message', dto);
   socket.emitToUser(String(user._id), 'chat:message', dto);

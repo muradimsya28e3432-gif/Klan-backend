@@ -15,6 +15,7 @@ const idParams = z.object({ id: objectId });
 router.get('/', validate({ query: z.object({
   status: z.enum(['registration', 'running', 'finished', 'cancelled']).optional(),
   kind: z.enum(['user', 'clan']).optional(),
+  period: z.enum(['once', 'daily', 'weekly', 'monthly', 'season']).optional(), // YENİ: gündəlik / həftəlik / aylıq / mövsümi
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 }) }), c.list);

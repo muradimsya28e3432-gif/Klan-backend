@@ -5,6 +5,7 @@ const User = require('../models/User'); // istifadəçi
 const Clan = require('../models/Clan'); // klan
 const ChatGroup = require('../models/ChatGroup'); // komanda (qrup)
 const blockService = require('./blockService'); // bloklama
+const privacyService = require('./privacyService'); // məxfilik
 const duelService = require('./duelService'); // DTO, CITY filtri
 const socket = require('./socket'); // canlı bildiriş
 const { roleOf, can } = require('../utils/clanPerms'); // klan səlahiyyətləri
@@ -47,6 +48,7 @@ async function challengeUser(me, targetId, durationMin) { // oyunçunu fərdi d�
   const target = await User.findOne({ _id: targetId, isBanned: false }).select('username').lean();
   if (!target) throw new ApiError(404, 'İstifadəçi tapılmadı');
   await blockService.assertCanInteract(me._id, target._id);
+  await privacyService.assertAllowed(me._id, target._id, 'battleChallenges'); // kim çağıra bilər
   if ((await Duel.countDocuments({ kind: 'user', status: 'pending', createdBy: me._id, expiresAt: { $gt: new Date() } })) >= MAX_PENDING_OUT) {
     throw new ApiError(429, `Eyni anda ən çox ${MAX_PENDING_OUT} gözləyən çağırışınız ola bilər`);
   }

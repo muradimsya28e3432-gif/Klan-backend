@@ -44,7 +44,7 @@ const shopFields = {
 };
 const shopCreate = z.object({
   code: z.string().trim().toLowerCase().regex(/^[a-z0-9_]{3,40}$/, 'Kod: 3-40 kiçik hərf, rəqəm, _'),
-  type: z.enum(['frame', 'badge', 'nameColor', 'title', 'bubble']),
+  type: z.enum(['avatar', 'frame', 'badge', 'nameColor', 'title', 'bubble']),
   name: shopFields.name, value: shopFields.value, price: shopFields.price,
   description: shopFields.description.optional(), rarity: shopFields.rarity.optional(), minLevel: shopFields.minLevel.optional(),
   stock: shopFields.stock.optional(), active: shopFields.active.optional(), sort: shopFields.sort.optional(),
@@ -70,5 +70,59 @@ const tournamentBody = z.object({
 router.post('/tournaments', validate({ body: tournamentBody }), c.createTournament);
 router.post('/tournaments/:id/start', validate({ params: idParams }), c.startTournament);
 router.post('/tournaments/:id/cancel', validate({ params: idParams }), c.cancelTournament);
+
+// ---------- YENİ: təkrarlanan turnirlər ----------
+const scheduleFields = {
+  name: z.string().trim().min(3).max(24).regex(/^[\p{L}0-9_ .\-#]+$/u, 'Ad yalnız hərf, rəqəm və sadə işarələrdən ibarət olmalıdır'),
+  kind: z.enum(['user', 'clan']),
+  size: z.union([z.literal(4), z.literal(8), z.literal(16), z.literal(32)]),
+  period: z.enum(['daily', 'weekly', 'monthly', 'season']),
+  matchMinutes: z.number().int().min(5).max(1440),
+  registrationMinutes: z.number().int().min(5).max(10080),
+  prizeXp: z.number().int().min(0).max(10000),
+  minLevel: z.number().int().min(1).max(100),
+  firstRunAt: z.string().datetime(), // ilk (və ya növbəti) yaradılma vaxtı, ISO; mövsümi üçün lazım deyil
+  active: z.boolean(),
+};
+const scheduleCreate = z.object({
+  name: scheduleFields.name, kind: scheduleFields.kind, size: scheduleFields.size, period: scheduleFields.period,
+  matchMinutes: scheduleFields.matchMinutes.default(30), registrationMinutes: scheduleFields.registrationMinutes.default(60),
+  prizeXp: scheduleFields.prizeXp.default(300), minLevel: scheduleFields.minLevel.default(1),
+  firstRunAt: scheduleFields.firstRunAt.optional(), active: scheduleFields.active.default(true),
+}).strict();
+const schedulePatch = z.object(Object.fromEntries(Object.entries(scheduleFields).map(([k, v]) => [k, v.optional()]))).strict()
+  .refine((o) => Object.keys(o).length > 0, 'Heç nə dəyişdirilməyib');
+
+router.get('/tournament-schedules', c.listSchedules);
+router.post('/tournament-schedules', validate({ body: scheduleCreate }), c.createSchedule);
+router.patch('/tournament-schedules/:id', validate({ params: idParams, body: schedulePatch }), c.updateSchedule);
+router.delete('/tournament-schedules/:id', validate({ params: idParams }), c.deleteSchedule);
+
+// ---------- YENİ: yeniliklər ----------
+const urlOrEmpty = z.string().trim().max(300).refine((v) => v === '' || /^https:\/\/\S+$/i.test(v), 'Yalnız https:// ünvanı olmalıdır');
+const newsFields = {
+  title: z.string().trim().min(3).max(120),
+  body: z.string().trim().min(1).max(5000),
+  imageUrl: urlOrEmpty,
+  category: z.enum(['update', 'event', 'tournament', 'maintenance', 'other']),
+  pinned: z.boolean(),
+  published: z.boolean(),
+  publishedAt: z.string().datetime(), // gələcək tarix = planlaşdırılmış dərc
+};
+const newsCreate = z.object({
+  title: newsFields.title, body: newsFields.body, imageUrl: newsFields.imageUrl.optional(), category: newsFields.category.optional(),
+  pinned: newsFields.pinned.optional(), published: newsFields.published.optional(), publishedAt: newsFields.publishedAt.optional(),
+}).strict();
+const newsPatch = z.object(Object.fromEntries(Object.entries(newsFields).map(([k, v]) => [k, v.optional()]))).strict()
+  .refine((o) => Object.keys(o).length > 0, 'Heç nə dəyişdirilməyib');
+
+router.get('/news', validate({ query: z.object(paging) }), c.listNews);
+router.post('/news', validate({ body: newsCreate }), c.createNews);
+router.patch('/news/:id', validate({ params: idParams, body: newsPatch }), c.updateNews);
+router.delete('/news/:id', validate({ params: idParams }), c.deleteNews);
+
+// ---------- YENİ: icma moderasiyası ----------
+router.delete('/community/posts/:id', validate({ params: idParams }), c.deletePost);
+router.delete('/community/comments/:id', validate({ params: idParams }), c.deleteComment);
 
 module.exports = router;

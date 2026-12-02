@@ -8,6 +8,7 @@ const revenueService = require('./revenueService'); // platforma gəliri
 const progression = require('./progressionService'); // XP / reytinq / nailiyyət
 const clanService = require('./clanService'); // klan tarixçəsi
 const ratingService = require('./ratingService'); // Elo
+const cityService = require('./cityService'); // şəhər reytinqi
 const socket = require('./socket'); // real vaxt
 const { getGift } = require('../utils/gifts'); // hədiyyə qiymətləri
 const ApiError = require('../utils/ApiError'); // xəta sinfi
@@ -87,6 +88,7 @@ async function applyResults(duel, winner, rows) { // reytinq / XP / klan nətic�
   const kind = duel.kind || 'city';
   if (kind === 'city') {
     await clanService.recordDuelResult(duel, winner, rows);
+    await cityService.recordCityDuel(duel, winner); // şəhər reytinqi
     return;
   }
   const apply = { user: ratingService.applyUsers, clan: ratingService.applyClans, team: ratingService.applyTeams }[kind];
