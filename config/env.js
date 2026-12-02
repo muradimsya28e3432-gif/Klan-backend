@@ -55,6 +55,12 @@ if (!STRIPE_SECRET_KEY && !PAYMENT_PAGE_URL) console.warn('⚠️ Ödəniş prov
 const BATTLE_PAYOUT_MODE = String(process.env.BATTLE_PAYOUT_MODE || 'support').trim().toLowerCase() === 'pool' ? 'pool' : 'support';
 if (BATTLE_PAYOUT_MODE === 'pool') console.warn('⚠️ BATTLE_PAYOUT_MODE=pool: dəstəkçilərə pul ödənişi aktivdir');
 
+// YENİ: e-poçt (SMTP) və SMS təsdiqi. Açar yoxdursa funksiya söndürülü qalır (server işləməyə davam edir)
+const SMTP_HOST = optional('SMTP_HOST');
+const MAIL_FROM = optional('MAIL_FROM') || optional('SMTP_USER');
+const SMS_PROVIDER = optional('SMS_PROVIDER').toLowerCase(); // hazırda: twilio
+if (!SMTP_HOST) console.warn('⚠️ SMTP qurulmayıb: e-poçt təsdiqi söndürülüb');
+
 module.exports = Object.freeze({ // dəyişdirilə bilməyən konfiqurasiya obyekti
   NODE_ENV,
   isProd: NODE_ENV === 'production',
@@ -80,5 +86,23 @@ module.exports = Object.freeze({ // dəyişdirilə bilməyən konfiqurasiya obye
   SCHEDULER_INTERVAL_MS: Math.max(toInt(process.env.SCHEDULER_INTERVAL_MS, 15000), 5000), // döyüş/turnir taymeri
   BATTLE_PAYOUT_MODE, // YENİ: support | pool
   DISPUTE_WINDOW_MIN: Math.min(Math.max(toInt(process.env.DISPUTE_WINDOW_MIN, 15), 0), 1440), // YENİ: nəticəyə etiraz müddəti (0 = dərhal yekunlaşır)
-  CITY_CHANGE_DAYS: Math.min(Math.max(toInt(process.env.CITY_CHANGE_DAYS, 30), 0), 365), // YENİ: profil şəhərini neçə gündən bir dəyişmək olar
+  CITY_CHANGE_DAYS: Math.min(Math.max(toInt(process.env.CITY_CHANGE_DAYS, 30), 0), 365), // profil şəhərini neçə gündən bir dəyişmək olar
+  // ---------- YENİ: təhlükəsizlik ----------
+  APP_NAME: process.env.APP_NAME || 'KLAn.AZ', // 2FA tətbiqində və məktublarda görünən ad
+  MAX_ACCOUNTS_PER_IP: Math.min(Math.max(toInt(process.env.MAX_ACCOUNTS_PER_IP, 3), 1), 100), // bir IP-dən 24 saatda qeydiyyat limiti
+  LOGIN_MAX_FAILS: Math.min(Math.max(toInt(process.env.LOGIN_MAX_FAILS, 5), 3), 20), // bu qədər səhv şifrədən sonra hesab müvəqqəti kilidlənir
+  LOGIN_LOCK_MIN: Math.min(Math.max(toInt(process.env.LOGIN_LOCK_MIN, 15), 1), 1440), // kilid müddəti (dəqiqə)
+  REQUIRE_VERIFIED_FOR_PAYOUT: toBool(process.env.REQUIRE_VERIFIED_FOR_PAYOUT), // pul çıxarmaq üçün təsdiqlənmiş e-poçt/telefon
+  SMTP: Object.freeze({
+    host: SMTP_HOST,
+    port: toInt(process.env.SMTP_PORT, 587),
+    secure: toBool(process.env.SMTP_SECURE), // 465 portu üçün true
+    user: optional('SMTP_USER'),
+    pass: optional('SMTP_PASS'),
+  }),
+  MAIL_FROM,
+  SMS_PROVIDER,
+  TWILIO_ACCOUNT_SID: optional('TWILIO_ACCOUNT_SID'),
+  TWILIO_AUTH_TOKEN: optional('TWILIO_AUTH_TOKEN'),
+  TWILIO_FROM: optional('TWILIO_FROM'),
 });

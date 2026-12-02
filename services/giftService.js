@@ -3,6 +3,7 @@ const mongoose = require('mongoose'); // ID yoxlaması
 const UserGift = require('../models/UserGift'); // birbaşa hədiyyə
 const Transaction = require('../models/Transaction'); // göndərmə tarixçəsi
 const User = require('../models/User'); // istifadəçi
+const Clan = require('../models/Clan'); // YENİ: klan fondu
 const walletService = require('./walletService'); // balans
 const revenueService = require('./revenueService'); // platforma gəliri
 const progression = require('./progressionService'); // XP, mövsüm xalı
@@ -10,7 +11,10 @@ const blockService = require('./blockService'); // bloklama
 const privacyService = require('./privacyService'); // məxfilik
 const shopService = require('./shopService'); // kosmetika
 const socket = require('./socket'); // canlı bildiriş
-const { getGift, CATEGORIES } = require('../utils/gifts'); // hədiyyə kataloqu
+const config = require('./configService'); // YENİ: xal hesablaması (qabaqcadan göstərmək üçün)
+const ledger = require('./ledgerService'); // YENİ: klan xalı tarixçəsi
+const abuseService = require('./abuseService'); // YENİ: bot siqnalı
+const { getGift, fullGift, CATEGORIES } = require('../utils/gifts'); // hədiyyə kataloqu
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 
 const USER_FIELDS = 'username avatarUrl level equipped isBanned';
@@ -41,7 +45,8 @@ async function sendToUser(sender, toId, { category, sub, message }) { // pul pla
     User.updateOne({ _id: sender._id }, { $inc: { totalGifted: gift.price } }),
     revenueService.addRevenue(gift.price),
   ]);
-  await progression.awardGift(sender._id, gift.price).catch((e) => console.error('⚠️ Hədiyyə XP xətası:', e.message));
+  await progression.awardGift(sender._id, gift.price, { reason: 'user_gift', ref: String(doc._id) }).catch((e) => console.error('⚠️ Hədiyyə XP xətası:', e.message));
+  abuseService.checkGiftVelocity(sender._id).catch(() => {});
   const dto = { id: doc._id, giftName: gift.name, category, sub, price: gift.price, message: doc.message, from: { id: sender._id, username: sender.username }, createdAt: doc.createdAt };
   socket.emitToUser(String(target._id), 'gift:received', dto);
   const me = await User.findById(sender._id).select('balance').lean();
@@ -77,7 +82,7 @@ async function collection(viewer, userId) { // alınan hədiyyələr növ üzrə
     total: owner.giftsReceived || 0,
     totalValue: owner.giftsReceivedValue || 0,
     items: groups.map((g) => {
-      const gift = getGift(g._id.category, g._id.sub);
+      const gift = fullGift(g._id.category, g._id.sub); // satışdan çıxarılmış hədiyyə də kolleksiyada görünür
       return { category: g._id.category, sub: g._id.sub, icon: CATEGORIES[g._id.category].icon, name: gift ? gift.name : null, count: g.count, value: g.value, lastAt: g.lastAt };
     }),
     topSenders: topSenders.filter((s) => byId.has(String(s._id)) && !byId.get(String(s._id)).isBanned)
@@ -92,11 +97,12 @@ async function received(userId, { page = 1, limit = 20 }) { // aldığım hədiy
 }
 
 async function sent(userId, { page = 1, limit = 20, type }) { // göndərdiklərim: döyüşə və istifadəçiyə
-  const types = type === 'duel' ? ['gift'] : type === 'user' ? ['user_gift'] : ['gift', 'user_gift'];
+  const types = type === 'duel' ? ['gift'] : type === 'user' ? ['user_gift'] : type === 'clan' ? ['clan_gift'] : ['gift', 'user_gift', 'clan_gift'];
   const rows = await Transaction.find({ user: userId, type: { $in: types } }).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit)
-    .populate('duel', 'nameA nameB kind status').populate('toUser', USER_FIELDS).lean();
+    .populate('duel', 'nameA nameB kind status').populate('toUser', USER_FIELDS).populate('toClan', 'name logoUrl publicId').lean();
   return rows.map((t) => ({
-    id: t._id, target: t.type === 'gift' ? 'duel' : 'user', giftName: t.giftName, amount: t.amount, createdAt: t.createdAt,
+    id: t._id, target: t.type === 'gift' ? 'duel' : t.type === 'clan_gift' ? 'clan' : 'user', giftName: t.giftName, amount: t.amount, status: t.status || 'completed', createdAt: t.createdAt,
+    toClan: t.type === 'clan_gift' && t.toClan ? { id: t.toClan._id, name: t.toClan.name, logoUrl: t.toClan.logoUrl || '', publicId: t.toClan.publicId || null } : null,
     duel: t.duel ? { id: t.duel._id, kind: t.duel.kind || 'city', nameA: t.duel.nameA, nameB: t.duel.nameB, side: t.side || null, sideName: t.side === 'A' ? t.duel.nameA : t.duel.nameB, status: t.duel.status } : null,
     toUser: t.type === 'user_gift' ? userShape(t.toUser) : null,
   }));
@@ -107,4 +113,72 @@ async function stats(userId) { // qısa göstəricilər
   return { sentCount: u.giftCount || 0, sentValue: u.totalGifted || 0, receivedCount: u.giftsReceived || 0, receivedValue: u.giftsReceivedValue || 0 };
 }
 
-module.exports = { sendToUser, collection, received, sent, stats };
+// ---------- YENİ: hədiyyənin qiyməti və nə qazandıracağı (göndərməzdən əvvəl göstərmək üçün) ----------
+async function quote(userId, category, sub) {
+  const gift = getGift(category, sub);
+  if (!gift) throw new ApiError(400, 'Hədiyyə yanlışdır');
+  const me = await User.findById(userId).select('balance clan').lean();
+  const balance = me ? me.balance : 0;
+  return {
+    gift: { category, sub, name: gift.name, description: gift.description, price: gift.price },
+    balance, balanceAfter: balance - gift.price, canAfford: balance >= gift.price,
+    rewards: {
+      xp: Math.max(1, Math.floor(gift.price / config.get('xp.giftPerQepik'))),
+      seasonPoints: Math.round(gift.price * config.get('season.pointsPerQepik')),
+      clanPoints: me && me.clan ? Math.round(gift.price * config.get('clan.pointsPerQepik')) : 0,
+    },
+  };
+}
+
+// ---------- YENİ: klan fonduna hədiyyə (yalnız öz klanına) ----------
+async function sendToClan(sender, clanId, { category, sub, message }) {
+  if (!mongoose.isValidObjectId(clanId)) throw new ApiError(400, 'Yanlış ID');
+  const gift = getGift(category, sub);
+  if (!gift) throw new ApiError(400, 'Hədiyyə yanlışdır');
+  const me = await User.findById(sender._id).select('clan').lean();
+  if (!me || !me.clan || String(me.clan) !== String(clanId)) throw new ApiError(403, 'Yalnız öz klanınızın fonduna hədiyyə göndərə bilərsiniz');
+  const clan = await Clan.findById(clanId).select('name leader').lean();
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  const key = walletService.newKey('clangift');
+  await walletService.debit(sender._id, gift.price, 'clan_gift', { giftName: gift.name, toClan: clan._id, refId: String(clan._id), key });
+  const pts = Math.round(gift.price * config.get('clan.pointsPerQepik'));
+  await Promise.all([
+    Clan.updateOne({ _id: clan._id }, { $inc: { fundTotal: gift.price, fundGifts: 1, points: pts, totalPoints: pts } }),
+    User.updateOne({ _id: sender._id }, { $inc: { totalGifted: gift.price } }),
+    revenueService.addRevenue(gift.price),
+  ]);
+  if (pts > 0) ledger.log(clan._id, 'clan', 'clanPoints', pts, 'clan_fund', String(sender._id));
+  await progression.awardGift(sender._id, gift.price, { reason: 'clan_gift', ref: String(clan._id), skipClan: true }).catch((e) => console.error('⚠️ Hədiyyə XP xətası:', e.message));
+  abuseService.checkGiftVelocity(sender._id).catch(() => {});
+  const dto = { giftName: gift.name, category, sub, price: gift.price, message: cleanMsg(message), from: { id: sender._id, username: sender.username }, clanId: clan._id, createdAt: new Date() };
+  socket.emitToClan(String(clan._id), 'clan:fund', dto);
+  if (String(clan.leader) !== String(sender._id)) {
+    require('./notificationService').notify(clan.leader, { category: 'gift', type: 'clan_fund_gift', title: `${sender.username} klan fonduna ${gift.name} göndərdi`, body: dto.message, data: { clanId: clan._id }, key: `clanfund:${clan._id}` }).catch(() => {});
+  }
+  const fresh = await User.findById(sender._id).select('balance').lean();
+  return { gift: dto, balance: fresh ? fresh.balance : null };
+}
+
+async function clanFund(clanId, { page = 1, limit = 20 } = {}) { // klan fondu: cəmi, ən çox töhfə verənlər, son hədiyyələr
+  if (!mongoose.isValidObjectId(clanId)) throw new ApiError(400, 'Yanlış ID');
+  const clan = await Clan.findById(clanId).select('name fundTotal fundGifts').lean();
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  const oid = new mongoose.Types.ObjectId(String(clanId));
+  const [top, recent] = await Promise.all([
+    Transaction.aggregate([
+      { $match: { type: 'clan_gift', toClan: oid } },
+      { $group: { _id: '$user', total: { $sum: '$amount' }, gifts: { $sum: 1 } } },
+      { $sort: { total: -1 } }, { $limit: 10 },
+    ]),
+    Transaction.find({ type: 'clan_gift', toClan: oid }).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).populate('user', USER_FIELDS).lean(),
+  ]);
+  const users = await User.find({ _id: { $in: top.map((t) => t._id) } }).select(USER_FIELDS).lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  return {
+    clan: { id: clan._id, name: clan.name }, total: clan.fundTotal || 0, gifts: clan.fundGifts || 0,
+    topDonors: top.filter((t) => byId.has(String(t._id)) && !byId.get(String(t._id)).isBanned).map((t) => ({ user: userShape(byId.get(String(t._id))), total: t.total, gifts: t.gifts })),
+    recent: recent.filter((t) => t.user && !t.user.isBanned).map((t) => ({ id: t._id, giftName: t.giftName, amount: t.amount, from: userShape(t.user), createdAt: t.createdAt })),
+  };
+}
+
+module.exports = { sendToUser, sendToClan, quote, clanFund, collection, received, sent, stats };

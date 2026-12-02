@@ -4,6 +4,7 @@ const Duel = require('../models/Duel'); // YENİ: fərdi / klan döyüşləri
 const Tournament = require('../models/Tournament'); // YENİ: turnirlər
 const Friendship = require('../models/Friendship'); // dostluq istəkləri
 const ClanRequest = require('../models/ClanRequest'); // klan istəkləri
+const Notification = require('../models/Notification'); // YENİ: oxunmamış bildirişlər
 const duelService = require('../services/duelService'); // duel
 const battleService = require('../services/battleService'); // çağırışlar
 const newsService = require('../services/newsService'); // YENİ: yeniliklər
@@ -17,7 +18,7 @@ const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bi
 
   const [duel, me, season, topPlayers, topClans, recentDuels, totalUsers, friendRequests, myLedClan, battleInvites, myBattles, liveBattles, tournaments, news, topCities] = await Promise.all([
     duelService.getActiveDuel(), // aktiv şəhər dueli
-    User.findById(uid).select('balance xp level seasonPoints duelWins giftCount friendsCount rating battleWins'),
+    User.findById(uid).select('balance xp level seasonPoints duelWins giftCount friendsCount rating battleWins winStreak bestWinStreak'),
     seasonService.getActive(),
     User.find({ isBanned: false, seasonPoints: { $gt: 0 } }).sort({ seasonPoints: -1, _id: 1 }).limit(3).select('username level seasonPoints').lean(),
     Clan.find({ points: { $gt: 0 } }).sort({ points: -1, _id: 1 }).limit(3).select('name points memberCount').lean(),
@@ -33,9 +34,10 @@ const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bi
     cityService.leaderboard('wins', 3), // YENİ: top 3 şəhər
   ]);
 
-  const [seasonRank, clanRequests] = await Promise.all([
+  const [seasonRank, clanRequests, unreadNotifications] = await Promise.all([
     User.countDocuments({ isBanned: false, seasonPoints: { $gt: me.seasonPoints } }),
     myLedClan ? ClanRequest.countDocuments({ clan: myLedClan._id, status: 'pending' }) : 0,
+    Notification.countDocuments({ user: uid, read: false }), // YENİ
   ]);
 
   res.json({ success: true, data: {
@@ -43,7 +45,7 @@ const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bi
     me: {
       balance: me.balance, xp: me.xp, level: me.level, currentLevelXp: xpForLevel(me.level), nextLevelXp: xpForLevel(me.level + 1),
       seasonPoints: me.seasonPoints, seasonRank: seasonRank + 1, duelWins: me.duelWins, giftCount: me.giftCount, friendsCount: me.friendsCount,
-      rating: me.rating ?? 1000, battleWins: me.battleWins || 0,
+      rating: me.rating ?? 1000, battleWins: me.battleWins || 0, winStreak: me.winStreak || 0, bestWinStreak: me.bestWinStreak || 0, // YENİ: seriya
     },
     season: { number: season.number, startedAt: season.startedAt },
     topPlayers: topPlayers.map((u, i) => ({ rank: i + 1, id: u._id, username: u.username, level: u.level, points: u.seasonPoints })),
@@ -55,7 +57,7 @@ const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bi
     topCities,
     tournaments: tournaments.map((t) => ({ id: t._id, name: t.name, kind: t.kind, size: t.size, status: t.status, period: t.period || 'once', participantCount: t.participantCount, startsAt: t.startsAt || null, currentRound: t.currentRound, rounds: t.rounds })),
     stats: { totalUsers },
-    notifications: { friendRequests, clanRequests, battleInvites, total: friendRequests + clanRequests + battleInvites },
+    notifications: { friendRequests, clanRequests, battleInvites, total: friendRequests + clanRequests + battleInvites, unread: unreadNotifications }, // YENİ: unread = bildiriş mərkəzi
   } });
 });
 

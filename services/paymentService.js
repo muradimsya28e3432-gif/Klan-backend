@@ -5,6 +5,12 @@ const PaymentOrder = require('../models/PaymentOrder'); // sifariş modeli
 const walletService = require('./walletService'); // balans əməliyyatları
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 
+const notifyTopup = (userId, amount, ok, orderId) => require('./notificationService').notify(userId, { // YENİ: bildiriş mərkəzi
+  category: 'transaction', type: ok ? 'topup_paid' : 'topup_failed',
+  title: ok ? `Balans artırıldı: +${(amount / 100).toFixed(2)} AZN` : 'Ödəniş alınmadı',
+  data: { orderId },
+}).catch(() => {});
+
 const ID_RE = /^[a-f\d]{24}$/i;
 let stripeClient = null;
 const getStripe = () => {
@@ -86,12 +92,14 @@ async function processPaid(orderId, amount, providerRef) {
     if (done) await walletService.credit(done.user, done.amount, 'topup', { refId: String(done._id), key: `topup:${done._id}` });
     return { processed: false };
   }
-  await walletService.credit(order.user, order.amount, 'topup', { refId: String(order._id), key: `topup:${order._id}` });
+  const r = await walletService.credit(order.user, order.amount, 'topup', { refId: String(order._id), key: `topup:${order._id}` });
+  if (!r.duplicate) notifyTopup(order.user, order.amount, true, order._id);
   return { processed: true };
 }
 
 async function processFailed(orderId) {
-  await PaymentOrder.updateOne({ _id: orderId, status: 'pending' }, { $set: { status: 'failed' } });
+  const o = await PaymentOrder.findOneAndUpdate({ _id: orderId, status: 'pending' }, { $set: { status: 'failed' } }, { new: true });
+  if (o) notifyTopup(o.user, o.amount, false, o._id);
 }
 
 async function devConfirm(orderId, userId) { // yalnız test

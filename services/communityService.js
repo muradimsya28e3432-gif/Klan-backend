@@ -7,6 +7,8 @@ const User = require('../models/User'); // istifadəçi
 const blockService = require('./blockService'); // bloklama
 const shopService = require('./shopService'); // kosmetika
 const socket = require('./socket'); // canlı bildiriş
+const moderationService = require('./moderationService'); // YENİ: susdurulmuş istifadəçi paylaşa bilməz
+const { isStaff } = require('../utils/permissions'); // YENİ: moderator da silə bilər
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 
 const { REACTIONS } = Post;
@@ -90,6 +92,7 @@ async function getPost(viewer, postId) {
 // ---------- Paylaşım ----------
 
 async function createPost(user, { text = '', imageUrl = '', visibility = 'public' }) {
+  await moderationService.assertCanPost(user);
   const t = clean(text);
   if (!t && !imageUrl) throw new ApiError(400, 'Paylaşım boş ola bilməz');
   const since = new Date(Date.now() - 24 * 3600 * 1000);
@@ -115,12 +118,12 @@ async function updatePost(user, postId, patch) {
   return postDTO(full, mine ? mine.type : null);
 }
 
-async function deletePost(user, postId) { // müəllif və ya admin
+async function deletePost(user, postId) { // müəllif, moderator və ya admin
   if (!mongoose.isValidObjectId(postId)) throw new ApiError(400, 'Yanlış ID');
   const post = await Post.findById(postId).select('author').lean();
   if (!post) throw new ApiError(404, 'Paylaşım tapılmadı');
   const isAuthor = String(post.author) === String(user._id);
-  if (!isAuthor && user.role !== 'admin') throw new ApiError(403, 'Bu paylaşımı silə bilməzsiniz');
+  if (!isAuthor && !isStaff(user.role)) throw new ApiError(403, 'Bu paylaşımı silə bilməzsiniz');
   const r = await Post.deleteOne({ _id: post._id });
   if (r.deletedCount === 1) {
     await Promise.all([
@@ -128,7 +131,7 @@ async function deletePost(user, postId) { // müəllif və ya admin
       Reaction.deleteMany({ post: post._id }),
       User.updateOne({ _id: post.author, postsCount: { $gt: 0 } }, { $inc: { postsCount: -1 } }),
     ]);
-    if (!isAuthor) console.warn(`🛡️ AUDIT: admin ${user._id} paylaşımı sildi ${post._id}`);
+    if (!isAuthor) console.warn(`🛡️ AUDIT: ${user.role} ${user._id} paylaşımı sildi ${post._id}`);
   }
   return { deleted: true };
 }
@@ -182,6 +185,7 @@ async function listComments(viewer, postId, { after, limit = 50 }) {
 }
 
 async function addComment(user, postId, text) {
+  await moderationService.assertCanPost(user);
   const post = await loadVisiblePost(user._id, postId);
   const t = clean(text);
   if (!t) throw new ApiError(400, 'Şərh boş ola bilməz');
@@ -193,12 +197,12 @@ async function addComment(user, postId, text) {
   return dto;
 }
 
-async function deleteComment(user, commentId) { // şərh müəllifi, paylaşım müəllifi və ya admin
+async function deleteComment(user, commentId) { // şərh müəllifi, paylaşım müəllifi, moderator və ya admin
   if (!mongoose.isValidObjectId(commentId)) throw new ApiError(400, 'Yanlış ID');
   const c = await Comment.findById(commentId).lean();
   if (!c) throw new ApiError(404, 'Şərh tapılmadı');
   const post = await Post.findById(c.post).select('author').lean();
-  const allowed = String(c.author) === String(user._id) || (post && String(post.author) === String(user._id)) || user.role === 'admin';
+  const allowed = String(c.author) === String(user._id) || (post && String(post.author) === String(user._id)) || isStaff(user.role);
   if (!allowed) throw new ApiError(403, 'Bu şərhi silə bilməzsiniz');
   const r = await Comment.deleteOne({ _id: c._id });
   if (r.deletedCount === 1 && post) await Post.updateOne({ _id: post._id, commentCount: { $gt: 0 } }, { $inc: { commentCount: -1 } });

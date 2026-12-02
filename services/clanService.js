@@ -5,6 +5,7 @@ const ClanHistory = require('../models/ClanHistory'); // tarixçə
 const { CLAN_ACHIEVEMENTS } = require('../utils/clanAchievements'); // nailiyyətlər
 const { RANK } = require('../utils/clanPerms'); // rol dərəcəsi
 const socket = require('./socket'); // canlı bildiriş
+const ApiError = require('../utils/ApiError'); // YENİ: admin idarəsi
 
 const LEVEL_STEP = 10000; // 100 AZN (qəpiklə) — səviyyə addımı
 const clanLevel = (points) => Math.floor(Math.sqrt(Math.max(0, points) / LEVEL_STEP)) + 1; // 1, 2 (100 AZN), 3 (400 AZN)...
@@ -87,6 +88,7 @@ async function recordClanMatch(duel, winner, ratingDeltas = {}) {
     });
     if (created) {
       await Clan.updateOne({ _id: s.clan }, { $inc: { [RESULT_FIELD[result]]: 1 } });
+      await updateStreak(s.clan, result); // YENİ: klanın ardıcıl qələbə seriyası
       const clan = await Clan.findById(s.clan);
       if (clan) await checkAchievements(clan);
       socket.emitToClan(String(s.clan), 'clan:battle-result', { duelId: duel._id, result, ratingDelta: s.delta ?? null });
@@ -138,6 +140,58 @@ async function handleBannedLeader(userId) {
   return next._id;
 }
 
+// ---------- YENİ: ardıcıl qələbə seriyası ----------
+async function updateStreak(clanId, result) {
+  if (result !== 'win') { await Clan.updateOne({ _id: clanId, winStreak: { $gt: 0 } }, { $set: { winStreak: 0 } }); return 0; }
+  const c = await Clan.findByIdAndUpdate(clanId, { $inc: { winStreak: 1 } }, { new: true }).select('winStreak bestWinStreak');
+  if (c && (c.winStreak || 0) > (c.bestWinStreak || 0)) await Clan.updateOne({ _id: clanId }, { $max: { bestWinStreak: c.winStreak } });
+  return c ? c.winStreak : 0;
+}
+
+// ---------- YENİ: admin idarəsi ----------
+async function adminTransferLeader(clanId, userId) { // liderliyi klanın başqa üzvünə ver (məs. lider aktiv deyil)
+  const clan = await Clan.findById(clanId);
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  if (String(clan.leader) === String(userId)) throw new ApiError(400, 'Bu istifadəçi artıq liderdir');
+  const target = await User.findOne({ _id: userId, clan: clan._id, isBanned: false }).select('username');
+  if (!target) throw new ApiError(404, 'Üzv tapılmadı');
+  const old = clan.leader;
+  await Clan.updateOne({ _id: clan._id }, { $set: { leader: target._id } });
+  await User.updateOne({ _id: target._id }, { $set: { clanRole: 'leader' } });
+  await User.updateOne({ _id: old, clan: clan._id }, { $set: { clanRole: 'deputy' } });
+  await addHistory({ clan: clan._id, type: 'event', title: `Liderlik ${target.username} oyunçusuna ötürüldü (admin)`, result: null, data: { reason: 'admin' } });
+  socket.emitToClan(String(clan._id), 'clan:leader-changed', { leaderId: target._id });
+  return { clanId: clan._id, leaderId: target._id, previousLeader: old };
+}
+
+async function adminKick(clanId, userId) { // üzvü klandan çıxar (lider çıxarıla bilməz — əvvəl liderliyi ötürün)
+  const clan = await Clan.findById(clanId).select('leader name');
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  if (String(clan.leader) === String(userId)) throw new ApiError(400, 'Lideri çıxarmaq üçün əvvəl liderliyi ötürün və ya klanı dağıdın');
+  const r = await User.updateOne({ _id: userId, clan: clan._id }, { $set: { clan: null, clanRole: null, clanJoinedAt: null } });
+  if (r.modifiedCount !== 1) throw new ApiError(404, 'Üzv tapılmadı');
+  await Clan.updateOne({ _id: clan._id, memberCount: { $gt: 0 } }, { $inc: { memberCount: -1 } });
+  socket.leaveClanRoom(String(userId), String(clan._id));
+  socket.emitToUser(String(userId), 'clan:kicked', { clanName: clan.name, message: `${clan.name} klanından çıxarıldınız` });
+  return { kicked: true };
+}
+
+async function disbandClan(clanId) { // klanı dağıt: üzvlər azad olur, klan və əlaqəli qeydlər silinir
+  const clan = await Clan.findById(clanId).select('name');
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  const members = await User.find({ clan: clan._id }).select('_id').lean();
+  await User.updateMany({ clan: clan._id }, { $set: { clan: null, clanRole: null, clanJoinedAt: null } });
+  await Clan.deleteOne({ _id: clan._id });
+  const models = ['ClanRequest', 'ClanAnnouncement', 'ClanItem'].map((n) => { try { return require(`../models/${n}`); } catch (e) { return null; } }).filter(Boolean);
+  await Promise.all(models.map((M) => M.deleteMany({ clan: clan._id })));
+  for (const m of members) {
+    socket.leaveClanRoom(String(m._id), String(clan._id));
+    socket.emitToUser(String(m._id), 'clan:kicked', { clanName: clan.name, message: `${clan.name} klanı dağıdıldı` });
+  }
+  return { disbanded: true, members: members.length, name: clan.name };
+}
+
 module.exports = {
+  updateStreak, adminTransferLeader, adminKick, disbandClan,
   clanLevel, pointsForLevel, genCode, ensurePublicId, addHistory, recordDuelResult, recordClanMatch, recordSeasonResults, checkAchievements, handleBannedLeader,
 };

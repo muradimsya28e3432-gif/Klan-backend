@@ -35,6 +35,7 @@ const toDTO = (c) => ({ // siyahı formatı (köhnə sahələr saxlanılıb)
   leader: c.leader && c.leader.username ? c.leader.username : null,
   logoUrl: c.logoUrl || '', description: c.description || '', joinPolicy: c.joinPolicy || 'request',
   level: clanService.clanLevel(c.totalPoints || 0),
+  cosmetics: shopService.clanCosmeticsOf(c), // YENİ: klan çərçivəsi, banneri, nişanı, rəngi
 });
 
 const inviteLink = (code) => (env.CLIENT_URL ? `${env.CLIENT_URL}/klans?invite=${code}` : null); // dəvət linki
@@ -110,7 +111,10 @@ async function buildProfile(clan, viewer) { // tam klan profili (üst hissə, st
       points: clan.points, totalPoints: clan.totalPoints, rank: rank + 1, totalRank: totalRank + 1,
       rating, ratingRank: ratingRank === null ? null : ratingRank + 1, // YENİ: Elo reytinqi və yeri
       wins: clan.wins, losses: clan.losses, draws: clan.draws, games, winRate: games ? Math.round((clan.wins / games) * 100) : 0,
+      winStreak: clan.winStreak || 0, bestWinStreak: clan.bestWinStreak || 0, // YENİ: ardıcıl qələbə seriyası
     },
+    fund: { total: clan.fundTotal || 0, gifts: clan.fundGifts || 0 }, // YENİ: klan fondu (ətraflı: GET /api/gifts/clans/:id/fund)
+    cosmetics: shopService.clanCosmeticsOf(clan), // YENİ: klanın vizual əşyaları
     // ---------- Nişanlar ----------
     badges: { // YENİ
       level,

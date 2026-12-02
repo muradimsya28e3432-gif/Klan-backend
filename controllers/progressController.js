@@ -9,7 +9,8 @@ const { xpForLevel } = require('../services/progressionService'); // səviyyə d
 const seasonService = require('../services/seasonService'); // mövsüm
 const shopService = require('../services/shopService'); // YENİ: kosmetika
 const clanService = require('../services/clanService'); // klan səviyyəsi
-const cityService = require('../services/cityService'); // YENİ: şəhər reytinqi
+const cityService = require('../services/cityService'); // şəhər reytinqi
+const ledgerService = require('../services/ledgerService'); // YENİ: xal tarixçəsi, gündəlik / həftəlik / aylıq cədvəllər
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
 const myProgress = asyncHandler(async (req, res) => {
@@ -25,6 +26,7 @@ const myProgress = asyncHandler(async (req, res) => {
     seasonPoints: u.seasonPoints, seasonRank: seasonRank + 1, duelWins: u.duelWins, giftCount: u.giftCount, friendsCount: u.friendsCount,
     rating: u.rating ?? 1000, ratingRank: ratingRank === null ? null : ratingRank + 1, // YENİ
     battles: { wins: u.battleWins || 0, losses: u.battleLosses || 0, draws: u.battleDraws || 0 }, tournamentWins: u.tournamentWins || 0,
+    winStreak: u.winStreak || 0, bestWinStreak: u.bestWinStreak || 0, // YENİ: ardıcıl qələbə seriyası
   } });
 });
 
@@ -47,7 +49,7 @@ const achievements = asyncHandler(async (req, res) => { // nailiyyətlər, mövs
   res.json({ success: true, data: { achievements: catalog, medals, tournamentMedals } });
 });
 
-const BY = { season: 'seasonPoints', level: 'xp', gifted: 'totalGifted', rating: 'rating', battles: 'battleWins' }; // icazəli sıralamalar
+const BY = { season: 'seasonPoints', level: 'xp', gifted: 'totalGifted', rating: 'rating', battles: 'battleWins', streak: 'bestWinStreak' }; // icazəli sıralamalar (YENİ: streak)
 
 const leaderboardUsers = asyncHandler(async (req, res) => {
   const { by, limit } = req.valid.query;
@@ -56,14 +58,15 @@ const leaderboardUsers = asyncHandler(async (req, res) => {
     ? { isBanned: false, $or: [{ battleWins: { $gt: 0 } }, { battleLosses: { $gt: 0 } }, { battleDraws: { $gt: 0 } }] }
     : { isBanned: false, [field]: { $gt: 0 } };
   const users = await User.find(filter).sort({ [field]: -1, _id: 1 }).limit(limit)
-    .select('username avatarUrl level xp seasonPoints totalGifted duelWins battleWins rating clan equipped').populate('clan', 'name').lean();
+    .select('username avatarUrl level xp seasonPoints totalGifted duelWins battleWins rating winStreak bestWinStreak clan equipped').populate('clan', 'name').lean();
   res.json({ success: true, data: users.map((u, i) => ({
     rank: i + 1, id: u._id, username: u.username, avatarUrl: u.avatarUrl || '', level: u.level, value: u[field] ?? 0,
-    duelWins: u.duelWins, battleWins: u.battleWins || 0, rating: u.rating ?? 1000, clan: u.clan ? u.clan.name : null, cosmetics: shopService.cosmeticsOf(u),
+    duelWins: u.duelWins, battleWins: u.battleWins || 0, rating: u.rating ?? 1000, winStreak: u.winStreak || 0, bestWinStreak: u.bestWinStreak || 0,
+    clan: u.clan ? u.clan.name : null, cosmetics: shopService.cosmeticsOf(u),
   })) });
 });
 
-const CLAN_BY = { season: 'points', total: 'totalPoints', rating: 'rating' };
+const CLAN_BY = { season: 'points', total: 'totalPoints', rating: 'rating', streak: 'bestWinStreak', fund: 'fundTotal' }; // YENİ: seriya, klan fondu
 
 const leaderboardClans = asyncHandler(async (req, res) => {
   const { by, limit } = req.valid.query;
@@ -73,6 +76,7 @@ const leaderboardClans = asyncHandler(async (req, res) => {
   res.json({ success: true, data: clans.map((c, i) => ({
     rank: i + 1, id: c._id, name: c.name, logoUrl: c.logoUrl || '', value: c[field] ?? 0, points: c.points, totalPoints: c.totalPoints,
     rating: c.rating ?? 1000, level: clanService.clanLevel(c.totalPoints), wins: c.wins, losses: c.losses, draws: c.draws,
+    winStreak: c.winStreak || 0, bestWinStreak: c.bestWinStreak || 0, fundTotal: c.fundTotal || 0,
     memberCount: c.memberCount, leader: c.leader ? c.leader.username : null,
   })) });
 });
@@ -106,4 +110,22 @@ const seasonDetail = asyncHandler(async (req, res) => { // YENİ: mövsüm səhi
   res.json({ success: true, data: await seasonService.detail(req.valid.params.number, req.user) });
 });
 
-module.exports = { myProgress, achievements, leaderboardUsers, leaderboardClans, leaderboardTeams, leaderboardCities, season, seasonArchive, seasonDetail };
+// ---------- YENİ: gündəlik / həftəlik / aylıq reytinq (Bakı vaxtı) ----------
+const leaderboardPeriod = asyncHandler(async (req, res) => {
+  const { type, period, kind, limit } = req.valid.query;
+  res.json({ success: true, data: await ledgerService.periodLeaderboard({ ownerType: type, period, kind, limit }) });
+});
+
+// ---------- YENİ: mənim xal / XP / reytinq tarixçəm ----------
+const pointHistory = asyncHandler(async (req, res) => {
+  const { kind, page, limit } = req.valid.query;
+  res.json({ success: true, data: await ledgerService.history(req.user._id, { kind, page, limit }) });
+});
+
+const clanPointHistory = asyncHandler(async (req, res) => { // klanımın xal tarixçəsi (yalnız üzvlər)
+  const { page, limit } = req.valid.query;
+  if (!req.user.clan) return res.json({ success: true, data: { items: [], page, limit, total: 0 } });
+  res.json({ success: true, data: await ledgerService.history(req.user.clan, { kind: req.valid.query.kind, page, limit }) });
+});
+
+module.exports = { leaderboardPeriod, pointHistory, clanPointHistory, myProgress, achievements, leaderboardUsers, leaderboardClans, leaderboardTeams, leaderboardCities, season, seasonArchive, seasonDetail };

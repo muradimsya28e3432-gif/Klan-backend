@@ -67,4 +67,10 @@ const reportMessage = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data });
 });
 
-module.exports = { getGlobal, getPrivate, conversations, send, unread, markRead, reportMessage };
+const deleteMessage = asyncHandler(async (req, res) => { // YENİ: öz mesajını sil (moderator/admin istənilən mesajı)
+  const data = await chatService.deleteMessage(req.user, req.params.id);
+  if (data.byStaff) require('../services/auditService').log(req, 'chat.delete', { targetType: 'message', targetId: req.params.id, meta: data.message });
+  res.json({ success: true, data: { deleted: true } });
+});
+
+module.exports = { getGlobal, getPrivate, conversations, send, unread, markRead, reportMessage, deleteMessage };

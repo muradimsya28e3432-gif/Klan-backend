@@ -10,7 +10,13 @@ const ApiError = require('./utils/ApiError'); // xəta sinfi
 const socket = require('./services/socket'); // socket
 const duelService = require('./services/duelService'); // duel
 const shopService = require('./services/shopService'); // YENİ: mağaza kataloqu
-const scheduler = require('./services/scheduler'); // YENİ: döyüş / turnir taymeri
+const scheduler = require('./services/scheduler'); // döyüş / turnir taymeri
+const notificationService = require('./services/notificationService'); // YENİ: bildiriş mərkəzi
+const configService = require('./services/configService'); // YENİ: xal və reytinq qaydaları
+const giftCatalogService = require('./services/giftCatalogService'); // YENİ: hədiyyə kataloqu (admin dəyişiklikləri)
+const monitorService = require('./services/monitorService'); // YENİ: sorğu statistikası, xəta qeydləri
+
+notificationService.install(); // YENİ: hər canlı hadisə (dostluq istəyi, döyüş çağırışı, hədiyyə ...) bildiriş mərkəzinə də yazılır
 
 const app = express();
 
@@ -34,6 +40,8 @@ app.use('/api/payments/stripe-webhook', express.raw({ type: 'application/json', 
 
 app.use(express.json({ limit: '10kb', verify: (req, res, buf) => { req.rawBody = buf; } })); // JSON + köhnə webhook imzası üçün xam body
 
+app.use(monitorService.middleware); // YENİ: marşrut üzrə sorğu sayı, xəta və gecikmə (admin: /api/admin/system/health)
+
 app.get('/health', (req, res) => res.json({ success: true, status: 'ok' }));
 
 app.use('/api/auth', require('./routers/authRouter')); // giriş/qeydiyyat
@@ -55,15 +63,21 @@ app.use('/api/payments', require('./routers/paymentRouter')); // ödənişlər
 app.use('/api/friends', require('./routers/friendRouter')); // dostluq
 app.use('/api/progress', require('./routers/progressRouter')); // XP, nailiyyət, reytinq, mövsüm
 app.use('/api/clan-hub', require('./routers/clanHubRouter')); // klan çatı, üzvlər, statistika
+app.use('/api/notifications', require('./routers/notificationRouter')); // YENİ: bildiriş mərkəzi
+app.use('/api/support', require('./routers/supportRouter')); // YENİ: dəstək müraciətləri
+app.use('/api/reports', require('./routers/reportRouter')); // YENİ: istifadəçi / klan / paylaşım / şərh şikayətləri
+app.use('/api/security', require('./routers/securityRouter')); // YENİ: cihazlar, 2FA, e-poçt / telefon təsdiqi
 app.use('/api/admin/seasons', require('./routers/adminSeasonRouter')); // mövsüm idarəsi ('/api/admin'-dən ƏVVƏL)
-app.use('/api/admin', require('./routers/adminRouter')); // admin
+app.use('/api/admin', require('./routers/adminRouter')); // admin + moderator paneli (YENİ: səlahiyyətlərə görə)
 app.use(notFound);
 app.use(errorHandler); // həmişə ən sonda
 
 async function start() {
   await connectDB();
   await duelService.ensureActiveDuel(); // aktiv şəhər dueli
-  await shopService.ensureDefaults(); // YENİ: boş mağazaya standart əşyalar + keş
+  await shopService.ensureDefaults(); // boş mağazaya standart əşyalar + keş
+  await configService.load(); // YENİ: admin tərəfindən dəyişdirilmiş xal qaydaları
+  await giftCatalogService.load(); // YENİ: hədiyyə adları / qiymətləri / satışdan çıxarılanlar
   const server = http.createServer(app);
   socket.init(server);
   server.listen(env.PORT, () => console.log(`🚀 Server http://localhost:${env.PORT} ünvanında işləyir (${env.NODE_ENV})`));

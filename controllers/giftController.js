@@ -30,4 +30,17 @@ const stats = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await giftService.stats(req.user._id) });
 });
 
-module.exports = { catalog, send, myCollection, userCollection, received, sent, stats };
+const quote = asyncHandler(async (req, res) => { // YENİ: göndərməzdən əvvəl qiymət, balans və qazanılacaq xal
+  const { category, sub } = req.valid.query;
+  res.json({ success: true, data: await giftService.quote(req.user._id, category, sub) });
+});
+
+const sendClan = asyncHandler(async (req, res) => { // YENİ: klan fonduna hədiyyə
+  res.status(201).json({ success: true, data: await giftService.sendToClan(req.user, req.params.clanId, req.body) });
+});
+
+const clanFund = asyncHandler(async (req, res) => { // YENİ: klan fondu (cəmi, ən çox töhfə verənlər, son hədiyyələr)
+  res.json({ success: true, data: await giftService.clanFund(req.params.clanId, req.valid.query) });
+});
+
+module.exports = { catalog, quote, send, sendClan, clanFund, myCollection, userCollection, received, sent, stats };

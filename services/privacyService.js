@@ -27,7 +27,17 @@ const settingsOf = (u) => { // default-larla birlikdə
     userGifts: s.userGifts || 'everyone',
     showInSearch: s.showInSearch !== false,
     showGiftCollection: s.showGiftCollection !== false,
+    showLocation: s.showLocation !== false, // YENİ: ölkə / şəhər
+    showFriends: s.showFriends || 'everyone', // YENİ: dost siyahısı
+    showAchievements: s.showAchievements !== false, // YENİ: nailiyyət və medallar
   };
 };
 
-module.exports = { assertAllowed, areFriends, settingsOf };
+async function canSeeAudience(viewerId, ownerId, audience) { // YENİ: "hamı / dostlar / heç kim" parametrinin yoxlanması
+  if (String(viewerId) === String(ownerId)) return true;
+  if (audience === 'nobody') return false;
+  if (audience === 'friends') return areFriends(viewerId, ownerId);
+  return true;
+}
+
+module.exports = { assertAllowed, areFriends, settingsOf, canSeeAudience };

@@ -9,7 +9,8 @@ const progression = require('./progressionService'); // medal vermək üçün
 const clanService = require('./clanService'); // klan nəticələri və kubokları
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 
-const MEDAL_XP = { 1: 200, 2: 100, 3: 50 }; // yerə görə XP
+const config = require('./configService'); // YENİ: medal XP-si admin paneldən
+const medalXp = (place) => config.get(`xp.medal${place}`) || 0; // yerə görə XP
 
 async function getActive() { // aktiv mövsüm, yoxdursa yaradır
   let s = await Season.findOne({ status: 'active' });
@@ -34,7 +35,7 @@ async function endSeason() { // mövsümü bitirir: medallar, sıfırlama, yeni 
   const clan = await Clan.findOne({ points: { $gt: 0 } }).sort({ points: -1 }).select('name points').lean(); // qalib klan
 
   await Season.updateOne({ _id: season._id }, { $set: { winners, topClan: clan ? { clan: clan._id, name: clan.name, points: clan.points } : undefined } }); // nəticəni yaz
-  for (const w of winners) await progression.unlock(w.user, `medal:${season.number}:${w.place}`, MEDAL_XP[w.place]); // medallar
+  for (const w of winners) await progression.unlock(w.user, `medal:${season.number}:${w.place}`, medalXp(w.place)); // medallar
 
   try { await clanService.recordSeasonResults(season); } // klan tarixçəsi + kuboklar (xallar sıfırlanmazdan əvvəl)
   catch (e) { console.error('⚠️ Klan mövsüm nəticəsi xətası:', e.message); } // mövsümün bitməsini pozmasın

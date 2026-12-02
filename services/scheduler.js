@@ -1,4 +1,4 @@
-// Fon taymeri: vaxtı bitən döyüşləri bitirir (etiraz müddətinə keçirir), etiraz müddəti bitən nəticələri yekunlaşdırır, çağırışları bağlayır, təkrarlanan turnirləri yaradır, turnirləri başladır/irəlilədir, mağaza keşini yeniləyir
+// Fon taymeri (YENİ: müddətli əşyalar, xal qaydaları, hədiyyə kataloqu): vaxtı bitən döyüşləri bitirir (etiraz müddətinə keçirir), etiraz müddəti bitən nəticələri yekunlaşdırır, çağırışları bağlayır, təkrarlanan turnirləri yaradır, turnirləri başladır/irəlilədir, mağaza keşini yeniləyir
 const Duel = require('../models/Duel'); // döyüşlər
 const duelService = require('./duelService'); // bitirmə
 const battleService = require('./battleService'); // çağırışlar
@@ -8,9 +8,12 @@ const scheduleService = require('./scheduleService'); // təkrarlanan turnirlər
 const idService = require('./idService'); // köhnə istifadəçilərə görünən ID
 const clanService = require('./clanService'); // köhnə klanlara görünən ID
 const Clan = require('../models/Clan'); // klan
+const configService = require('./configService'); // YENİ: xal qaydaları (çox serverli qurulumda dəyişiklik çatsın)
+const giftCatalogService = require('./giftCatalogService'); // YENİ: hədiyyə kataloqu dəyişiklikləri
 
 let timer = null;
 let busy = false; // əvvəlki addım bitməyibsə yenisi başlamasın
+let lastCatalogAt = 0; // YENİ
 
 const step = async (name, fn) => { try { await fn(); } catch (e) { console.error(`⚠️ Taymer (${name}):`, e.message); } };
 
@@ -37,6 +40,12 @@ async function tick() {
       for (const c of clans) await clanService.ensurePublicId(c);
     });
     await step('mağaza keşi', () => shopService.refreshCache());
+    await step('müddəti bitən əşyalar', () => shopService.expireItems(200)); // YENİ: müddətli əşyalar avtomatik çıxarılır
+    await step('xal qaydaları', () => configService.refreshIfStale(60000)); // YENİ
+    if (Date.now() - lastCatalogAt > 60000) { // YENİ: dəqiqədə bir
+      lastCatalogAt = Date.now();
+      await step('hədiyyə kataloqu', () => giftCatalogService.load());
+    }
   } finally {
     busy = false;
   }

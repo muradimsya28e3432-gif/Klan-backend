@@ -3,7 +3,7 @@ const rateLimit = require('express-rate-limit'); // limit
 const { z } = require('zod'); // yoxlama
 const { validate, objectId } = require('../middleware/validate'); // validasiya
 const { protect } = require('../middleware/auth'); // token
-const { getGlobal, getPrivate, conversations, send, unread, markRead, reportMessage } = require('../controllers/chatController');
+const { getGlobal, getPrivate, conversations, send, unread, markRead, reportMessage, deleteMessage } = require('../controllers/chatController');
 
 const router = express.Router();
 router.use(protect);
@@ -30,5 +30,6 @@ router.post('/messages/:id/report', reportLimiter, validate({
   params: z.object({ id: objectId }),
   body: z.object({ reason: z.enum(['spam', 'abuse', 'harassment', 'inappropriate', 'other']), note: z.string().trim().max(300).optional() }).strict(),
 }), reportMessage);
+router.delete('/messages/:id', readLimiter, validate({ params: z.object({ id: objectId }) }), deleteMessage); // YENİ: öz mesajını sil (moderator: istənilən)
 
 module.exports = router;

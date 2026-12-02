@@ -11,6 +11,8 @@ const progression = require('./progressionService'); // XP / reytinq / nailiyyə
 const clanService = require('./clanService'); // klan tarixçəsi
 const ratingService = require('./ratingService'); // Elo
 const cityService = require('./cityService'); // şəhər reytinqi
+const config = require('./configService'); // YENİ: komanda XP-si admin paneldən
+const abuseService = require('./abuseService'); // YENİ: sövdələşmə / bot siqnalları
 const socket = require('./socket'); // real vaxt
 const { getGift } = require('../utils/gifts'); // hədiyyə qiymətləri
 const { canonical, normalize } = require('../utils/cities'); // YENİ: şəhər təmsilçiliyi
@@ -19,7 +21,7 @@ const ApiError = require('../utils/ApiError'); // xəta sinfi
 
 const safe = (p) => Promise.resolve(p).catch((e) => console.error('⚠️ Arxa plan xətası:', e.message)); // əsas axını pozmasın
 const CITY = { kind: { $in: ['city', null] } }; // köhnə duellərdə kind sahəsi yoxdur
-const TEAM_XP = { win: 40, draw: 15, loss: 5 }; // komanda döyüşündə hər üzvə XP
+const TEAM_XP_KEY = { win: 'xp.teamWin', draw: 'xp.teamDraw', loss: 'xp.teamLoss' }; // komanda döyüşündə hər üzvə XP (configService)
 const LIVE = ['active', 'review', 'disputed', 'settling']; // YENİ: hələ yekunlaşmamış döyüş
 const RESULT_PENDING = ['review', 'disputed']; // YENİ: nəticə gözləyir (etiraz müddəti / admin baxışı)
 
@@ -122,7 +124,8 @@ async function sendGift({ userId, duelId, side, category, sub }) { // hədiyyə 
     throw new ApiError(409, 'Döyüş bitdi, pulunuz qaytarıldı');
   }
   await User.updateOne({ _id: userId }, { $inc: { totalGifted: gift.price } });
-  await safe(progression.awardGift(userId, gift.price)); // XP, mövsüm xalı, klan xalı
+  await safe(progression.awardGift(userId, gift.price, { reason: 'battle_gift', ref: String(duel._id) })); // XP, mövsüm xalı, klan xalı
+  safe(abuseService.checkGiftVelocity(userId)); // YENİ: çox sürətli hədiyyə (bot) siqnalı
   const dto = toDTO(duel);
   socket.emitToDuel(String(duel._id), 'duel:update', dto);
   return { duel: dto, gift };
@@ -144,7 +147,7 @@ async function applyResults(duel, winner, rows, mode) { // reytinq / XP / klan n
   const kind = duel.kind || 'city';
   if (mode !== 'pool' && winner !== 'draw') { // YENİ: dəstək modelində qalib tərəfin dəstəkçiləri pul yox, XP alır
     const backers = [...new Set(rows.filter((r) => r._id.side === winner).map((r) => String(r._id.user)))];
-    for (const uid of backers) await safe(progression.awardWin(uid));
+    for (const uid of backers) await safe(progression.awardWin(uid, String(duel._id)));
   }
   if (kind === 'city') {
     await clanService.recordDuelResult(duel, winner, rows);
@@ -152,12 +155,13 @@ async function applyResults(duel, winner, rows, mode) { // reytinq / XP / klan n
     return;
   }
   const apply = { user: ratingService.applyUsers, clan: ratingService.applyClans, team: ratingService.applyTeams }[kind];
-  const deltas = await apply(duel.refA, duel.refB, winner);
+  const deltas = await apply(duel.refA, duel.refB, winner, String(duel._id));
   await Duel.updateOne({ _id: duel._id }, { $set: { ratingDeltaA: deltas.deltaA, ratingDeltaB: deltas.deltaB } });
   const res = (side) => (winner === 'draw' ? 'draw' : winner === side ? 'win' : 'loss');
   if (kind === 'user') {
-    await progression.awardBattle(duel.refA, res('A'));
-    await progression.awardBattle(duel.refB, res('B'));
+    await progression.awardBattle(duel.refA, res('A'), String(duel._id));
+    await progression.awardBattle(duel.refB, res('B'), String(duel._id));
+    safe(abuseService.checkCollusion(duel)); // YENİ: eyni cütün təkrar "satılmış" döyüşləri
   } else if (kind === 'clan') {
     await clanService.recordClanMatch(duel, winner, deltas);
   } else if (kind === 'team') { // komanda statistikası + oyunçulara XP (heyət varsa yalnız heyətə)
@@ -166,8 +170,8 @@ async function applyResults(duel, winner, rows, mode) { // reytinq / XP / klan n
       const r = res(side);
       const g = await ChatGroup.findByIdAndUpdate(gid, { $inc: { [FIELD[r]]: 1 } }, { new: true }).select('members').lean();
       const players = roster && roster.length ? roster.map((p) => p.user) : g ? g.members.slice(0, 50).map((m) => m.user) : [];
-      for (const uid of players) await progression.addXp(uid, TEAM_XP[r]);
-      if (roster && roster.length) for (const p of roster) await progression.awardBattle(p.user, r); // 2v2/5v5: şəxsi döyüş statistikası
+      for (const uid of players) await progression.addXp(uid, config.get(TEAM_XP_KEY[r]), {}, { reason: `team_${r}`, ref: String(duel._id) });
+      if (roster && roster.length) for (const p of roster) await progression.awardBattle(p.user, r, String(duel._id)); // 2v2/5v5: şəxsi döyüş statistikası + seriya
       socket.emitToGroup(String(gid), 'team:battle-result', { duelId: duel._id, result: r, ratingDelta: delta });
     }
   }
@@ -214,7 +218,7 @@ async function settle(duelId, { void: isVoid = false, winner, from = ['active', 
         if (share > 0) {
           const res = await walletService.credit(r._id.user, share, 'duel_win', { duel: duel._id, key: `duelwin:${duel._id}:${r._id.user}` });
           paidOut += share;
-          if (!res.duplicate) await safe(progression.awardWin(r._id.user));
+          if (!res.duplicate) await safe(progression.awardWin(r._id.user, String(duel._id)));
         }
       }
       if (winners.length === 0) commission = pool;
@@ -297,6 +301,6 @@ const findById = async (id) => {
 };
 
 module.exports = {
-  CITY, LIVE, RESULT_PENDING, toDTO, computeWinner, getActiveDuel, ensureActiveDuel, createDuel, sendGift,
+  CITY, LIVE, RESULT_PENDING, toDTO, computeWinner, getActiveDuel, ensureActiveDuel, createDuel, sendGift, assertCanBack,
   finishDuel, settle, finalizeExpiredReviews, notifySides, history, findById,
 };

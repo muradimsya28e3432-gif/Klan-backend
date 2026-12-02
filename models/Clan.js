@@ -35,6 +35,16 @@ const clanSchema = new mongoose.Schema(
     losses: { type: Number, default: 0, min: 0 },
     draws: { type: Number, default: 0, min: 0 },
     achievements: { type: [String], default: [] },
+    winStreak: { type: Number, default: 0, min: 0 }, // YENİ: ardıcıl qələbə seriyası
+    bestWinStreak: { type: Number, default: 0, min: 0 },
+    fundTotal: { type: Number, default: 0, min: 0 }, // YENİ: klan fonduna göndərilən hədiyyələrin dəyəri (qəpik)
+    fundGifts: { type: Number, default: 0, min: 0 }, // YENİ: klan fonduna göndərilən hədiyyə sayı
+    equipped: { // YENİ: klanın vizual əşyaları (mağazadan)
+      frame: { type: mongoose.Schema.Types.ObjectId, ref: 'ShopItem', default: null },
+      banner: { type: mongoose.Schema.Types.ObjectId, ref: 'ShopItem', default: null },
+      badge: { type: mongoose.Schema.Types.ObjectId, ref: 'ShopItem', default: null },
+      color: { type: mongoose.Schema.Types.ObjectId, ref: 'ShopItem', default: null },
+    },
     trophies: { type: [trophySchema], default: [] },
   },
   { timestamps: true },

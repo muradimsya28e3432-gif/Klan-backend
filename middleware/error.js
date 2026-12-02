@@ -1,5 +1,6 @@
 const env = require('../config/env'); // mühit
 const ApiError = require('../utils/ApiError'); // xəta sinfi
+const monitorService = require('../services/monitorService'); // YENİ: 5xx xətaları admin panelə yazılır
 
 const notFound = (req, res, next) => { // tapılmayan marşrut
   next(new ApiError(404, 'Marşrut tapılmadı')); // 404 xətası yaradır
@@ -28,7 +29,7 @@ const errorHandler = (err, req, res, next) => { // mərkəzi xəta emal edən (4
     status = 413; message = 'Sorğu çox böyükdür'; // 413
   }
 
-  if (status >= 500) console.error('❌', err); // yalnız server xətalarını loga yazır
+  if (status >= 500) { console.error('❌', err); monitorService.logError(err, req); } // server xətaları: konsol + admin panel (ErrorLog)
   res.status(status).json({ // cavab göndərir
     success: false, // uğursuz
     message, // mesaj

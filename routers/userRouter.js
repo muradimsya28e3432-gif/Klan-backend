@@ -7,6 +7,7 @@ const { CITIES } = require('../utils/cities'); // YENİ: şəhər siyahısı
 const {
   getMyProfile, updateMyProfile, getSettings, updateSettings, changePassword, logoutAll,
   getProfile, getByPublicId, search, toggleFollow, myFollowers, myFollowing, userFollowers, userFollowing, myGifts,
+  userFriends, userAchievements,
 } = require('../controllers/userController');
 
 const router = express.Router();
@@ -27,7 +28,8 @@ const urlOrEmpty = z.string().trim().max(300).refine((v) => v === '' || /^https:
 const profileBody = z.object({
   bio: z.string().trim().max(200).optional(),
   avatarUrl: urlOrEmpty.optional(),
-  city: z.string().trim().max(30).optional(), // YENİ: boş = sil, əks halda siyahıdan (GET /api/users/cities)
+  city: z.string().trim().max(30).optional(), // boş = sil, əks halda siyahıdan (GET /api/users/cities)
+  country: z.string().trim().regex(/^([A-Za-z]{2})?$/, 'Ölkə ISO kodu olmalıdır (məs: AZ)').optional(), // YENİ: boş = sil
 }).strict().refine((o) => Object.keys(o).length > 0, 'Heç nə dəyişdirilməyib');
 
 const settingsBody = z.object({ // YENİ: məxfilik parametrləri
@@ -36,6 +38,9 @@ const settingsBody = z.object({ // YENİ: məxfilik parametrləri
   userGifts: AUDIENCE.optional(),
   showInSearch: z.boolean().optional(),
   showGiftCollection: z.boolean().optional(),
+  showLocation: z.boolean().optional(), // YENİ: ölkə və şəhər görünsün
+  showFriends: AUDIENCE.optional(), // YENİ: dost siyahısını kim görsün
+  showAchievements: z.boolean().optional(), // YENİ: nailiyyətlər görünsün
 }).strict().refine((o) => Object.keys(o).length > 0, 'Heç nə dəyişdirilməyib');
 
 const password = z.string().min(8, 'Şifrə ən az 8 simvol').max(72, 'Şifrə ən çox 72 simvol');
@@ -58,6 +63,8 @@ router.get('/id/:code', validate({ params: z.object({ code: z.string().trim().mi
 router.get('/:id', validate({ params: idParams }), getProfile);
 router.get('/:id/followers', validate({ params: idParams }), userFollowers);
 router.get('/:id/following', validate({ params: idParams }), userFollowing);
+router.get('/:id/friends', validate({ params: idParams }), userFriends); // YENİ: dost siyahısı (məxfilik nəzərə alınır)
+router.get('/:id/achievements', validate({ params: idParams }), userAchievements); // YENİ: nailiyyət və medallar
 router.post('/:id/follow', followLimiter, validate({ params: idParams }), toggleFollow);
 
 module.exports = router;
