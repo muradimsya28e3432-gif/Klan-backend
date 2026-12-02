@@ -1,4 +1,4 @@
-// Fon taymeri: vaxtı bitən döyüşləri bitirir, çağırışları bağlayır, təkrarlanan turnirləri yaradır, turnirləri başladır/irəlilədir, mağaza keşini yeniləyir
+// Fon taymeri: vaxtı bitən döyüşləri bitirir (etiraz müddətinə keçirir), etiraz müddəti bitən nəticələri yekunlaşdırır, çağırışları bağlayır, təkrarlanan turnirləri yaradır, turnirləri başladır/irəlilədir, mağaza keşini yeniləyir
 const Duel = require('../models/Duel'); // döyüşlər
 const duelService = require('./duelService'); // bitirmə
 const battleService = require('./battleService'); // çağırışlar
@@ -24,6 +24,7 @@ async function tick() {
       const due = await Duel.find({ status: 'active', endsAt: { $ne: null, $lte: now } }).select('_id').sort({ endsAt: 1 }).limit(50).lean();
       for (const d of due) await duelService.finishDuel(d._id).catch((e) => console.error('⚠️ Döyüş bitirmə:', e.message));
     });
+    await step('etiraz müddəti bitən nəticələr', () => duelService.finalizeExpiredReviews(50)); // YENİ: etiraz yoxdursa nəticə yekunlaşır
     await step('yarımçıq hesablaşmalar', async () => { // server hesablaşma zamanı çökübsə davam et (idempotentdir)
       const stuck = await Duel.find({ status: 'settling', updatedAt: { $lte: new Date(now.getTime() - 60000) } }).select('_id').limit(20).lean();
       for (const d of stuck) await duelService.finishDuel(d._id).catch((e) => console.error('⚠️ Hesablaşma bərpası:', e.message));

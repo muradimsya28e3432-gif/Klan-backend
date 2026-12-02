@@ -1,5 +1,6 @@
 // Turnirlər: qeydiyyat → püşk (reytinqə görə) → olimpiya sistemi ilə raundlar → çempion
 const mongoose = require('mongoose'); // ID yoxlaması
+const env = require('../config/env'); // pul modeli
 const Tournament = require('../models/Tournament'); // turnir
 const Duel = require('../models/Duel'); // matç döyüşləri
 const User = require('../models/User'); // istifadəçi
@@ -7,11 +8,22 @@ const Clan = require('../models/Clan'); // klan
 const progression = require('./progressionService'); // medal + XP
 const clanService = require('./clanService'); // klan tarixçəsi, kubok, səviyyə
 const duelService = require('./duelService'); // DTO və ləğv
+const walletService = require('./walletService'); // YENİ: mükafat ödənişi
+const revenueService = require('./revenueService'); // YENİ: mükafat fondunun ayrılması / qaytarılması
 const socket = require('./socket'); // canlı bildiriş
 const { roleOf, can } = require('../utils/clanPerms'); // klan səlahiyyəti
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 
 const SIZES = [4, 8, 16, 32];
+const DEFAULT_SPLIT = [60, 30, 10]; // YENİ: 1-ci, 2-ci, 3-cü yer (3-cü yerin payını iki yarımfinalçı bölüşür)
+
+function prizeTable(t) { // YENİ: əvvəlcədən açıqlanan mükafatlar (qəpiklə)
+  const pool = t.prizePool || 0;
+  if (!pool) return null;
+  const split = t.prizeSplit && t.prizeSplit.length ? t.prizeSplit : DEFAULT_SPLIT;
+  const amount = (pct) => Math.floor((pool * (pct || 0)) / 100);
+  return { pool, split, first: amount(split[0]), second: amount(split[1]), thirdEach: Math.floor(amount(split[2]) / 2) };
+}
 
 // Eyni turnir üçün irəliləmə ardıcıl işləsin (eyni anda bitən iki matç cədvəli pozmasın)
 const locks = new Map();
@@ -35,6 +47,7 @@ const placeOf = (p) => (p ? { id: p.ref, name: p.name } : null);
 const toDTO = (t) => ({
   id: t._id, name: t.name, kind: t.kind, size: t.size, status: t.status, period: t.period || 'once', season: t.season ?? null, matchMinutes: t.matchMinutes,
   startsAt: t.startsAt || null, prizeXp: t.prizeXp, minLevel: t.minLevel, participantCount: t.participantCount,
+  prize: prizeTable(t), // YENİ: sabit pul mükafatı (yoxdursa null)
   rounds: t.rounds, currentRound: t.currentRound, winner: placeOf(t.winner), runnerUp: placeOf(t.runnerUp),
   startedAt: t.startedAt || null, finishedAt: t.finishedAt || null, createdAt: t.createdAt,
 });
@@ -77,11 +90,30 @@ async function getOne(id, viewer) { // tam cədvəl
 async function create(adminId, body) {
   if (!SIZES.includes(body.size)) throw new ApiError(400, `Ölçü ${SIZES.join(', ')} olmalıdır`);
   if (body.startsAt && new Date(body.startsAt) <= new Date()) throw new ApiError(400, 'Başlama vaxtı gələcəkdə olmalıdır');
-  const t = await Tournament.create({
-    name: body.name, kind: body.kind, size: body.size, matchMinutes: body.matchMinutes, prizeXp: body.prizeXp, minLevel: body.minLevel,
-    startsAt: body.startsAt ? new Date(body.startsAt) : null, createdBy: adminId,
-    period: body.period || 'once', schedule: body.schedule || null, season: body.season ?? null, // cədvəldən yaradılanda
-  });
+  const prizePool = body.prizePool || 0; // YENİ: sabit pul mükafatı (qəpik)
+  const prizeSplit = body.prizeSplit || null;
+  if (prizePool > 0) {
+    if (!Number.isSafeInteger(prizePool)) throw new ApiError(400, 'Mükafat fondu tam ədəd (qəpik) olmalıdır');
+    if (body.kind !== 'user') throw new ApiError(400, 'Pul mükafatı yalnız fərdi turnirlərdə verilə bilər (klan turnirində kubok və XP verilir)');
+    if (prizeSplit && (prizeSplit.length !== 3 || prizeSplit.some((x) => !Number.isInteger(x) || x < 0) || prizeSplit.reduce((a, b) => a + b, 0) > 100)) {
+      throw new ApiError(400, 'Bölgü 3 tam faizdən ibarət olmalı və cəmi 100-dən çox olmamalıdır');
+    }
+    if (prizeSplit && prizeSplit[0] < prizeSplit[1]) throw new ApiError(400, '1-ci yerin payı 2-ci yerdən az ola bilməz');
+    await revenueService.reserve(prizePool); // fond platforma balansından əvvəlcədən ayrılır
+  }
+  let t;
+  try {
+    t = await Tournament.create({
+      name: body.name, kind: body.kind, size: body.size, matchMinutes: body.matchMinutes, prizeXp: body.prizeXp, minLevel: body.minLevel,
+      startsAt: body.startsAt ? new Date(body.startsAt) : null, createdBy: adminId,
+      period: body.period || 'once', schedule: body.schedule || null, season: body.season ?? null, // cədvəldən yaradılanda
+      prizePool, ...(prizePool > 0 ? { prizeSplit: prizeSplit || DEFAULT_SPLIT, prizeReserved: true } : {}),
+    });
+  } catch (e) {
+    if (prizePool > 0) await revenueService.release(prizePool); // turnir yaranmadısa fond geri
+    throw e;
+  }
+  if (prizePool > 0) console.warn(`💰 AUDIT: admin ${adminId} turnir ${t._id} üçün ${prizePool / 100} AZN mükafat fondu ayırdı`);
   console.warn(`🏆 AUDIT: admin ${adminId} turnir yaratdı ${t._id}`);
   socket.emitGlobal('tournament:created', toDTO(t));
   return toDTO(t);
@@ -197,7 +229,8 @@ async function createMatchDuel(t, m) { // matç üçün aktiv döyüş yaradır
   const pb = t.participants[m.b];
   const now = new Date();
   const duel = await Duel.create({
-    kind: t.kind, status: 'active', nameA: pa.name, nameB: pb.name, refA: pa.ref, refB: pb.ref,
+    kind: t.kind, format: t.kind === 'user' ? '1v1' : 'clan', payoutMode: env.BATTLE_PAYOUT_MODE,
+    status: 'active', nameA: pa.name, nameB: pb.name, refA: pa.ref, refB: pb.ref,
     durationMin: t.matchMinutes, startedAt: now, endsAt: new Date(now.getTime() + t.matchMinutes * 60000),
     createdBy: t.createdBy, tournament: t._id, round: m.round, slot: m.slot,
   });
@@ -316,6 +349,7 @@ async function finishTournament(t, final) { // çempion, medallar, kuboklar, tar
   const places = placesOf(t, final);
 
   if (t.kind === 'user') {
+    await payPrizes(claimed, places).catch((e) => console.error('⚠️ Turnir mükafatı xətası:', e.message)); // YENİ: sabit pul mükafatı
     await progression.unlock(winner.ref, `tournament:${t._id}:1`, t.prizeXp);
     await User.updateOne({ _id: winner.ref }, { $inc: { tournamentWins: 1 } });
     await progression.checkUser(winner.ref);
@@ -340,6 +374,30 @@ async function finishTournament(t, final) { // çempion, medallar, kuboklar, tar
   socket.emitGlobal('tournament:finished', toDTO(claimed));
 }
 
+// YENİ: sabit mükafat fondunun paylanması (bir dəfə). 1-ci, 2-ci yer və iki yarımfinalçı; paylanmayan qalıq platformaya qaytarılır
+async function payPrizes(t, places) {
+  const table = prizeTable(t);
+  if (!table || !t.prizeReserved) return;
+  const claim = await Tournament.findOneAndUpdate({ _id: t._id, prizeReserved: true, prizeSettled: { $ne: true } }, { $set: { prizeSettled: true } });
+  if (!claim) return;
+  let paid = 0;
+  for (const [idx, place] of places) {
+    const amount = place === 1 ? table.first : place === 2 ? table.second : place === 3 ? table.thirdEach : 0;
+    if (amount <= 0) continue;
+    const p = t.participants[idx];
+    const r = await walletService.credit(p.ref, amount, 'prize', { tournament: t._id, refId: String(t._id), key: `tprize:${t._id}:${p.ref}` });
+    paid += amount;
+    if (!r.duplicate) socket.emitToUser(String(p.ref), 'tournament:prize', { tournamentId: t._id, name: t.name, place, amount });
+  }
+  await revenueService.release(table.pool - paid);
+}
+
+async function releasePrize(t) { // ləğvdə fond platformaya qaytarılır
+  if (!t.prizePool || !t.prizeReserved) return;
+  const claim = await Tournament.findOneAndUpdate({ _id: t._id, prizeReserved: true, prizeSettled: { $ne: true } }, { $set: { prizeSettled: true } });
+  if (claim) await revenueService.release(t.prizePool);
+}
+
 async function cancel(id, adminId) { // admin ləğvi: aktiv matçların hədiyyələri qaytarılır
   const t = await Tournament.findOneAndUpdate(
     { _id: id, status: { $in: ['registration', 'running'] } },
@@ -347,7 +405,8 @@ async function cancel(id, adminId) { // admin ləğvi: aktiv matçların hədiyy
     { new: true },
   );
   if (!t) throw new ApiError(409, 'Turnir tapılmadı və ya artıq bitib');
-  const active = await Duel.find({ tournament: id, status: 'active' }).select('_id').lean();
+  await releasePrize(t);
+  const active = await Duel.find({ tournament: id, status: { $in: ['active', 'review', 'disputed'] } }).select('_id').lean(); // nəticəsi gözləyən matçlar da
   for (const d of active) {
     await duelService.finishDuel(d._id, { void: true }).catch((e) => console.error('⚠️ Matç ləğvi xətası:', e.message));
   }
@@ -358,10 +417,11 @@ async function cancel(id, adminId) { // admin ləğvi: aktiv matçların hədiyy
 
 async function tick() { // taymer: vaxtı çatanları başlat, işləyənləri irəlilət
   const now = new Date();
-  await Tournament.updateMany( // başlama vaxtı çatıb, iştirakçı azdır → ləğv
-    { status: 'registration', startsAt: { $ne: null, $lte: now }, participantCount: { $lt: 2 } },
-    { $set: { status: 'cancelled', finishedAt: now } },
-  );
+  const empty = await Tournament.find({ status: 'registration', startsAt: { $ne: null, $lte: now }, participantCount: { $lt: 2 } }).limit(20); // başlama vaxtı çatıb, iştirakçı azdır → ləğv
+  for (const e of empty) {
+    const c = await Tournament.findOneAndUpdate({ _id: e._id, status: 'registration', participantCount: { $lt: 2 } }, { $set: { status: 'cancelled', finishedAt: now } }, { new: true });
+    if (c) { await releasePrize(c); socket.emitGlobal('tournament:cancelled', { id: c._id }); }
+  }
   const due = await Tournament.find({ status: 'registration', startsAt: { $ne: null, $lte: now }, participantCount: { $gte: 2 } }).select('_id').limit(10).lean();
   for (const t of due) await start(t._id).catch((e) => console.error('⚠️ Turnir başlama xətası:', e.message));
   const running = await Tournament.find({ status: 'running' }).select('_id').limit(50).lean();

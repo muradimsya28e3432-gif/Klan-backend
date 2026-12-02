@@ -3,6 +3,8 @@ const mongoose = require('mongoose'); // ID
 const User = require('../models/User'); // istifadəçi
 const Clan = require('../models/Clan'); // klan
 const Transaction = require('../models/Transaction'); // hədiyyə əməliyyatları
+const Duel = require('../models/Duel'); // YENİ: gedən şəhər duelləri
+const env = require('../config/env'); // YENİ: şəhər dəyişmə müddəti
 const Friendship = require('../models/Friendship'); // dostluq vəziyyəti
 const blockService = require('../services/blockService'); // bloklama
 const progression = require('../services/progressionService'); // izləyici nailiyyəti
@@ -32,7 +34,27 @@ const publicProfile = (u) => ({ // başqasına göstərilən təhlükəsiz profi
 
 const LIST_LIMIT = 100;
 
-const ownProfile = (user) => ({ ...publicProfile(user), balance: user.balance, role: user.role, xp: user.xp, settings: privacyService.settingsOf(user) });
+const DAY_MS = 24 * 3600 * 1000;
+const cityLockedUntil = (u) => (u.city && u.cityChangedAt && env.CITY_CHANGE_DAYS > 0 ? new Date(new Date(u.cityChangedAt).getTime() + env.CITY_CHANGE_DAYS * DAY_MS) : null);
+
+const ownProfile = (user) => {
+  const until = cityLockedUntil(user);
+  return {
+    ...publicProfile(user), balance: user.balance, role: user.role, xp: user.xp, settings: privacyService.settingsOf(user),
+    cityChangeableAt: until && until > new Date() ? until : null, // YENİ: şəhəri nə vaxt dəyişmək olar (null = indi)
+  };
+};
+
+async function assertCityChangeAllowed(userId) { // YENİ: şəhər təmsilçiliyi pozulmasın
+  const cur = await User.findById(userId).select('city cityChangedAt').lean();
+  const until = cityLockedUntil(cur);
+  if (until && until > new Date()) throw new ApiError(429, `Şəhəri ${until.toISOString().slice(0, 10)} tarixindən sonra dəyişə bilərsiniz`);
+  const live = await Duel.find({ kind: { $in: ['city', null] }, status: { $in: ['active', 'review', 'disputed', 'settling'] } }).select('_id').limit(20).lean();
+  if (live.length && (await Transaction.exists({ user: userId, type: 'gift', duel: { $in: live.map((d) => d._id) } }))) {
+    throw new ApiError(409, 'Gedən şəhər duelində şəhərinizi təmsil edirsiniz, duel bitəndən sonra dəyişə bilərsiniz');
+  }
+  return cur;
+}
 
 const getMyProfile = asyncHandler(async (req, res) => {
   const user = await User.findById(req.user._id).populate('clan', 'name');
@@ -45,11 +67,12 @@ const updateMyProfile = asyncHandler(async (req, res) => { // bio, şəkil, şə
   if (req.body.bio !== undefined) set.bio = cleanLine(req.body.bio);
   if (req.body.avatarUrl !== undefined) set.avatarUrl = req.body.avatarUrl;
   if (req.body.city !== undefined) {
-    if (req.body.city === '') set.city = '';
-    else {
-      const c = canonical(req.body.city);
-      if (!c) throw new ApiError(400, 'Şəhər siyahıda yoxdur');
-      set.city = c;
+    const next = req.body.city === '' ? '' : canonical(req.body.city);
+    if (next === null) throw new ApiError(400, 'Şəhər siyahıda yoxdur');
+    if (next !== (req.user.city || '')) { // YENİ: şəhər dəyişirsə — müddət və gedən duel yoxlaması
+      const cur = await assertCityChangeAllowed(req.user._id);
+      set.city = next;
+      if (cur.city) set.cityChangedAt = new Date(); // ilk seçim sayılmır, sonrakı dəyişikliklər məhdudlaşır
     }
   }
   const user = await User.findByIdAndUpdate(req.user._id, { $set: set }, { new: true, runValidators: true }).populate('clan', 'name');

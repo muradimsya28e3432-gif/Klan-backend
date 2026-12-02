@@ -82,7 +82,7 @@ async function buildProfile(clan, viewer) { // tam klan profili (üst hissə, st
     !viewer.clan ? ClanRequest.exists({ clan: clan._id, user: viewer._id, status: 'pending' }) : null, // yalnız klansız oyunçu üçün
     User.find({ clan: clan._id, isBanned: false }).sort({ seasonPoints: -1 }).limit(5).select('username avatarUrl level seasonPoints clanRole equipped').lean(), // ən yaxşı 5 üzv
     ClanHistory.find({ clan: clan._id }).sort({ createdAt: -1 }).limit(5).lean(), // son 5 hadisə
-    Duel.countDocuments({ ...clanBattleFilter(clan._id), status: { $in: ['active', 'settling'] } }), // YENİ: gedən döyüşlər
+    Duel.countDocuments({ ...clanBattleFilter(clan._id), status: { $in: duelService.LIVE } }), // gedən döyüşlər (nəticəsi təsdiq gözləyənlər daxil)
     isMember ? Duel.countDocuments({ ...clanBattleFilter(clan._id), status: 'pending', expiresAt: { $gt: new Date() } }) : 0, // YENİ: gözləyən çağırışlar (yalnız üzvlər)
     Tournament.countDocuments({ kind: 'clan', status: { $in: ['registration', 'running'] }, 'participants.ref': clan._id }), // YENİ: aktiv turnirlər
   ]);
@@ -457,9 +457,9 @@ const battles = asyncHandler(async (req, res) => { // klanın döyüşləri: act
   if (status === 'pending' && !isMember) throw new ApiError(403, 'Gözləyən çağırışları yalnız klan üzvləri görə bilər');
   const filter = {
     ...clanBattleFilter(clanId),
-    ...(status === 'active' ? { status: { $in: ['active', 'settling'] } } : status === 'pending' ? { status: 'pending', expiresAt: { $gt: new Date() } } : { status: 'finished' }),
+    ...(status === 'active' ? { status: { $in: duelService.LIVE } } : status === 'pending' ? { status: 'pending', expiresAt: { $gt: new Date() } } : { status: 'finished' }),
   };
-  const sort = status === 'finished' ? { finishedAt: -1 } : status === 'active' ? { endsAt: 1 } : { createdAt: -1 };
+  const sort = status === 'finished' ? { finishedAt: -1 } : status === 'active' ? { endsAt: 1 } : { createdAt: -1 }; // aktiv: nəticəsi təsdiq gözləyənlər də burada
   const items = await Duel.find(filter).sort(sort).skip((page - 1) * limit).limit(limit);
   res.json({ success: true, data: items.map((d) => battleDTO(d, clanId)) });
 });

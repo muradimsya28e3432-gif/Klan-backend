@@ -11,7 +11,9 @@ const limit = z.coerce.number().int().min(1).max(100).default(20);
 
 router.get('/me', c.myProgress); // XP, səviyyə, reytinq, yerim
 router.get('/achievements', c.achievements); // nailiyyət + mövsüm və turnir medalları
-router.get('/season', c.season);
+router.get('/season', c.season); // aktiv + son 5 mövsüm (qısa)
+router.get('/seasons', validate({ query: z.object({ page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(50).default(20) }) }), c.seasonArchive); // YENİ: mövsüm arxivi
+router.get('/seasons/:number', validate({ params: z.object({ number: z.coerce.number().int().min(1).max(100000) }) }), c.seasonDetail); // YENİ: mövsüm səhifəsi
 router.get('/leaderboard/users', validate({ query: z.object({ by: z.enum(['season', 'level', 'gifted', 'rating', 'battles']).default('season'), limit }) }), c.leaderboardUsers);
 router.get('/leaderboard/teams', validate({ query: z.object({ by: z.enum(['rating', 'wins']).default('rating'), limit }) }), c.leaderboardTeams); // YENİ: komandalar
 router.get('/leaderboard/cities', validate({ query: z.object({ by: z.enum(['wins', 'points', 'players', 'season']).default('wins'), limit }) }), c.leaderboardCities); // YENİ: şəhərlər

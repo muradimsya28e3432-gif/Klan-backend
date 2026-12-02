@@ -32,6 +32,11 @@ const tournamentSchema = new mongoose.Schema(
     matchMinutes: { type: Number, default: 30, min: 5, max: 1440 },
     startsAt: { type: Date, default: null },
     prizeXp: { type: Number, default: 300, min: 0, max: 10000 },
+    // ---------- YENİ: sabit pul mükafatı (mərc deyil: əvvəlcədən açıqlanır, platforma hesabından ayrılır) ----------
+    prizePool: { type: Number, default: 0, min: 0, validate: { validator: Number.isInteger, message: 'Mükafat fondu tam ədəd (qəpik) olmalıdır' } },
+    prizeSplit: { type: [Number], default: undefined }, // faizlə: [1-ci yer, 2-ci yer, 3-cü yer (iki yarımfinalçı bölüşür)]
+    prizeReserved: { type: Boolean, default: false }, // fond platforma balansından ayrılıb
+    prizeSettled: { type: Boolean, default: false }, // fond paylanıb və ya geri qaytarılıb
     minLevel: { type: Number, default: 1, min: 1, max: 100 },
     participants: { type: [participantSchema], default: [] },
     participantCount: { type: Number, default: 0, min: 0 },

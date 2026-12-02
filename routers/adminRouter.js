@@ -16,8 +16,19 @@ router.get('/users', validate({ query: z.object({ ...paging, q: z.string().trim(
 router.post('/users/:id/ban', validate({ params: idParams }), c.ban);
 router.post('/users/:id/unban', validate({ params: idParams }), c.unban);
 
-router.post('/duels', validate({ body: z.object({ nameA: z.string().trim().min(2).max(30), nameB: z.string().trim().min(2).max(30) }).strict() }), c.createDuel); // şəhər dueli
-router.post('/duels/:id/finish', validate({ params: idParams }), c.finishDuel); // istənilən döyüşü bitir
+router.post('/duels', validate({ body: z.object({ // şəhər dueli (adlar GET /api/users/cities siyahısından)
+  nameA: z.string().trim().min(2).max(30), nameB: z.string().trim().min(2).max(30),
+  durationMin: z.number().int().min(5).max(10080).optional(), // YENİ: verilməsə admin özü bitirir
+}).strict() }), c.createDuel);
+router.post('/duels/:id/finish', validate({ params: idParams, body: z.object({ immediate: z.boolean().optional() }).strict().default({}) }), c.finishDuel); // istənilən döyüşü bitir
+
+// ---------- YENİ: döyüş nəticəsinə etirazlar ----------
+router.get('/disputes', validate({ query: z.object({ ...paging, status: z.enum(['open', 'resolved']).default('open') }) }), c.listDisputes);
+router.post('/battles/:id/resolve', validate({ params: idParams, body: z.object({
+  action: z.enum(['uphold', 'override', 'void']), // nəticə qalır / qalibi dəyiş / ləğv et (hədiyyələr qaytarılır)
+  winner: z.enum(['A', 'B', 'draw']).optional(),
+  note: z.string().trim().max(300).optional(),
+}).strict().refine((b) => b.action !== 'override' || !!b.winner, { message: 'Yeni qalib göstərilməlidir', path: ['winner'] }) }), c.resolveDispute);
 
 router.get('/payouts', validate({ query: z.object({ ...paging, status: z.enum(['pending', 'paid', 'rejected']).optional() }) }), c.listPayouts);
 router.get('/payouts/:id/card', validate({ params: idParams }), c.revealPayoutCard);
@@ -65,6 +76,8 @@ const tournamentBody = z.object({
   prizeXp: z.number().int().min(0).max(10000).default(300),
   minLevel: z.number().int().min(1).max(100).default(1),
   startsAt: z.string().datetime().nullable().optional(), // ISO; null/yoxdursa admin əl ilə başladır
+  prizePool: z.number().int().min(0).max(100000000).default(0), // YENİ: sabit pul mükafatı (qəpik), platforma balansından ayrılır
+  prizeSplit: z.array(z.number().int().min(0).max(100)).length(3).optional(), // YENİ: [1-ci, 2-ci, 3-cü yer] faizlə; standart [60, 30, 10]
 }).strict();
 
 router.post('/tournaments', validate({ body: tournamentBody }), c.createTournament);

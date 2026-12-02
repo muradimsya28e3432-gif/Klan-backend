@@ -98,4 +98,12 @@ const season = asyncHandler(async (req, res) => {
   res.json({ success: true, data: { active: { number: active.number, startedAt: active.startedAt }, past: past.filter((s) => s.status === 'ended') } });
 });
 
-module.exports = { myProgress, achievements, leaderboardUsers, leaderboardClans, leaderboardTeams, leaderboardCities, season };
+const seasonArchive = asyncHandler(async (req, res) => { // YENİ: bütün bitmiş mövsümlər
+  res.json({ success: true, data: await seasonService.archive(req.valid.query) });
+});
+
+const seasonDetail = asyncHandler(async (req, res) => { // YENİ: mövsüm səhifəsi
+  res.json({ success: true, data: await seasonService.detail(req.valid.params.number, req.user) });
+});
+
+module.exports = { myProgress, achievements, leaderboardUsers, leaderboardClans, leaderboardTeams, leaderboardCities, season, seasonArchive, seasonDetail };

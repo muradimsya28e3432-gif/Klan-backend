@@ -10,7 +10,8 @@ const userSchema = new mongoose.Schema(
     publicId: { type: String, unique: true, sparse: true, uppercase: true, maxlength: 12 }, // YENİ: görünən ID (məs: U7KQ2M9A), axtarış üçün
     bio: { type: String, trim: true, maxlength: 200, default: '' }, // özün haqqında
     avatarUrl: { type: String, trim: true, maxlength: 300, default: '', match: /^(https:\/\/\S+)?$/i }, // profil şəkli (https)
-    city: { type: String, trim: true, maxlength: 30, default: '' }, // YENİ: şəhər (utils/cities.js siyahısından)
+    city: { type: String, trim: true, maxlength: 30, default: '' }, // şəhər (utils/cities.js siyahısından)
+    cityChangedAt: { type: Date, default: null }, // YENİ: şəhərin son dəyişmə vaxtı (şəhər təmsilçiliyi üçün tez-tez dəyişmək olmaz)
     passwordHash: { type: String, required: true, select: false }, // şifrə hash-i
     tokenVersion: { type: Number, default: 0 }, // YENİ: artırılanda bütün köhnə tokenlər etibarsız olur
     role: { type: String, enum: ['user', 'admin'], default: 'user' }, // rol

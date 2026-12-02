@@ -1,5 +1,6 @@
 const User = require('../models/User'); // istifadəçi
 const duelService = require('../services/duelService'); // duel
+const battleService = require('../services/battleService'); // YENİ: etirazlara baxış
 const payoutService = require('../services/payoutService'); // çıxarışlar
 const revenueService = require('../services/revenueService'); // platforma gəliri
 const reportService = require('../services/reportService'); // mesaj şikayətləri
@@ -39,12 +40,21 @@ const setBan = (banned) => asyncHandler(async (req, res) => { // bloklama/blokda
 });
 
 const createDuel = asyncHandler(async (req, res) => {
-  const duel = await duelService.createDuel(req.body.nameA, req.body.nameB);
+  const duel = await duelService.createDuel(req.body.nameA, req.body.nameB, req.body.durationMin || null); // YENİ: istəyə bağlı müddət
   res.status(201).json({ success: true, data: duelService.toDTO(duel) });
 });
 
-const finishDuel = asyncHandler(async (req, res) => {
-  res.json({ success: true, data: await duelService.finishDuel(req.params.id) });
+const finishDuel = asyncHandler(async (req, res) => { // immediate=true: etiraz müddəti olmadan dərhal yekunlaşdır
+  console.warn(`🛡️ AUDIT: admin ${req.user._id} döyüşü bitirdi ${req.params.id}${req.body.immediate ? ' (dərhal)' : ''}`);
+  res.json({ success: true, data: await duelService.finishDuel(req.params.id, { immediate: !!req.body.immediate }) });
+});
+
+// ---------- YENİ: döyüş nəticəsinə etirazlar ----------
+const listDisputes = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await battleService.listDisputes(req.valid.query) });
+});
+const resolveDispute = asyncHandler(async (req, res) => { // uphold | override (winner) | void
+  res.json({ success: true, data: await battleService.resolveDispute(req.user._id, req.params.id, req.body) });
 });
 
 const listPayouts = asyncHandler(async (req, res) => {
@@ -151,7 +161,7 @@ const deleteComment = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-  stats, listUsers, ban: setBan(true), unban: setBan(false), createDuel, finishDuel,
+  stats, listUsers, ban: setBan(true), unban: setBan(false), createDuel, finishDuel, listDisputes, resolveDispute,
   listPayouts, revealPayoutCard, approvePayout, rejectPayout, platformWithdraw, platformWithdrawals,
   listReports, resolveReport,
   listShopItems, createShopItem, updateShopItem,

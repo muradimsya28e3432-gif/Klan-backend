@@ -48,6 +48,13 @@ if (NODE_ENV === 'production' && STRIPE_SECRET_KEY.startsWith('sk_test_')) { // 
 const PAYMENT_PAGE_URL = optional('PAYMENT_PAGE_URL'); // köhnə ödəniş səhifəsi (Stripe yoxdursa)
 if (!STRIPE_SECRET_KEY && !PAYMENT_PAGE_URL) console.warn('⚠️ Ödəniş provayderi qurulmayıb: balans artırma 503 qaytaracaq');
 
+// YENİ: döyüşlərdə pul modeli
+//  support (standart) — hədiyyələr yalnız dəstəkdir: xal qazandırır, platforma gəliri olur, dəstəkçilərə pul ödənmir.
+//                       Pul mükafatı yalnız turnirin əvvəlcədən açıqlanan sabit fondundan verilir.
+//  pool   (köhnə)     — qalib tərəfin dəstəkçiləri fondu bölüşür. ⚠️ Mərc kimi qiymətləndirilə bilər, hüquqşünasla yoxlayın.
+const BATTLE_PAYOUT_MODE = String(process.env.BATTLE_PAYOUT_MODE || 'support').trim().toLowerCase() === 'pool' ? 'pool' : 'support';
+if (BATTLE_PAYOUT_MODE === 'pool') console.warn('⚠️ BATTLE_PAYOUT_MODE=pool: dəstəkçilərə pul ödənişi aktivdir');
+
 module.exports = Object.freeze({ // dəyişdirilə bilməyən konfiqurasiya obyekti
   NODE_ENV,
   isProd: NODE_ENV === 'production',
@@ -70,5 +77,8 @@ module.exports = Object.freeze({ // dəyişdirilə bilməyən konfiqurasiya obye
   MIN_TOPUP: Math.round(toFloat(process.env.MIN_TOPUP_AZN, 1) * 100),
   MAX_TOPUP: Math.round(toFloat(process.env.MAX_TOPUP_AZN, 500) * 100),
   MIN_PAYOUT: Math.round(toFloat(process.env.MIN_PAYOUT_AZN, 10) * 100),
-  SCHEDULER_INTERVAL_MS: Math.max(toInt(process.env.SCHEDULER_INTERVAL_MS, 15000), 5000), // YENİ: döyüş/turnir taymeri
+  SCHEDULER_INTERVAL_MS: Math.max(toInt(process.env.SCHEDULER_INTERVAL_MS, 15000), 5000), // döyüş/turnir taymeri
+  BATTLE_PAYOUT_MODE, // YENİ: support | pool
+  DISPUTE_WINDOW_MIN: Math.min(Math.max(toInt(process.env.DISPUTE_WINDOW_MIN, 15), 0), 1440), // YENİ: nəticəyə etiraz müddəti (0 = dərhal yekunlaşır)
+  CITY_CHANGE_DAYS: Math.min(Math.max(toInt(process.env.CITY_CHANGE_DAYS, 30), 0), 365), // YENİ: profil şəhərini neçə gündən bir dəyişmək olar
 });
