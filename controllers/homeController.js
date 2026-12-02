@@ -1,45 +1,56 @@
 const User = require('../models/User'); // istifadəçi
 const Clan = require('../models/Clan'); // klan
+const Duel = require('../models/Duel'); // YENİ: fərdi / klan döyüşləri
+const Tournament = require('../models/Tournament'); // YENİ: turnirlər
 const Friendship = require('../models/Friendship'); // dostluq istəkləri
 const ClanRequest = require('../models/ClanRequest'); // klan istəkləri
 const duelService = require('../services/duelService'); // duel
+const battleService = require('../services/battleService'); // YENİ: çağırışlar
 const seasonService = require('../services/seasonService'); // mövsüm
 const { xpForLevel } = require('../services/progressionService'); // səviyyə düsturu
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
 const getHome = asyncHandler(async (req, res) => { // Ana səhifə: hər şey bir sorğuda
-  const uid = req.user._id; // mən
+  const uid = req.user._id;
 
-  const [duel, me, season, topPlayers, topClans, recentDuels, totalUsers, friendRequests, myLedClan] = await Promise.all([ // paralel sorğular
-    duelService.getActiveDuel(), // aktiv duel
-    User.findById(uid).select('balance xp level seasonPoints duelWins giftCount friendsCount'), // mənim göstəricilərim
-    seasonService.getActive(), // aktiv mövsüm
-    User.find({ isBanned: false, seasonPoints: { $gt: 0 } }).sort({ seasonPoints: -1, _id: 1 }).limit(3).select('username level seasonPoints').lean(), // top 3 oyunçu
-    Clan.find({ points: { $gt: 0 } }).sort({ points: -1, _id: 1 }).limit(3).select('name points memberCount').lean(), // top 3 klan
-    duelService.history(1, 3), // son bitmiş duellər
-    User.countDocuments({ isBanned: false }), // ümumi oyunçu sayı
-    Friendship.countDocuments({ recipient: uid, status: 'pending' }), // gələn dostluq istəkləri
-    Clan.findOne({ leader: uid }).select('_id').lean(), // lideri olduğum klan
+  const [duel, me, season, topPlayers, topClans, recentDuels, totalUsers, friendRequests, myLedClan, battleInvites, myBattles, liveBattles, tournaments] = await Promise.all([
+    duelService.getActiveDuel(), // aktiv şəhər dueli
+    User.findById(uid).select('balance xp level seasonPoints duelWins giftCount friendsCount rating battleWins'),
+    seasonService.getActive(),
+    User.find({ isBanned: false, seasonPoints: { $gt: 0 } }).sort({ seasonPoints: -1, _id: 1 }).limit(3).select('username level seasonPoints').lean(),
+    Clan.find({ points: { $gt: 0 } }).sort({ points: -1, _id: 1 }).limit(3).select('name points memberCount').lean(),
+    duelService.history(1, 3),
+    User.countDocuments({ isBanned: false }),
+    Friendship.countDocuments({ recipient: uid, status: 'pending' }),
+    Clan.findOne({ leader: uid }).select('_id').lean(),
+    battleService.incomingCount(req.user), // YENİ: gələn döyüş çağırışları
+    battleService.mineFilter(req.user).then((f) => Duel.find({ ...f, status: 'active' }).sort({ endsAt: 1 }).limit(5)), // YENİ: mənim aktiv döyüşlərim
+    Duel.find({ kind: { $in: ['user', 'clan', 'team'] }, status: 'active' }).sort({ endsAt: 1 }).limit(5), // YENİ: canlı döyüşlər
+    Tournament.find({ status: { $in: ['registration', 'running'] } }).sort({ status: 1, startsAt: 1, createdAt: -1 }).limit(3).select('name kind size status participantCount startsAt currentRound rounds').lean(), // YENİ
   ]);
 
-  const [seasonRank, clanRequests] = await Promise.all([ // mənim yerim və klan istəkləri
-    User.countDocuments({ isBanned: false, seasonPoints: { $gt: me.seasonPoints } }), // məndən yüksək xallılar
-    myLedClan ? ClanRequest.countDocuments({ clan: myLedClan._id, status: 'pending' }) : 0, // yalnız lider üçün
+  const [seasonRank, clanRequests] = await Promise.all([
+    User.countDocuments({ isBanned: false, seasonPoints: { $gt: me.seasonPoints } }),
+    myLedClan ? ClanRequest.countDocuments({ clan: myLedClan._id, status: 'pending' }) : 0,
   ]);
 
   res.json({ success: true, data: {
-    activeDuel: duel ? duelService.toDTO(duel) : null, // aktiv duel (yoxdursa null)
-    me: { // mənim qısa göstəricilərim
+    activeDuel: duel ? duelService.toDTO(duel) : null,
+    me: {
       balance: me.balance, xp: me.xp, level: me.level, currentLevelXp: xpForLevel(me.level), nextLevelXp: xpForLevel(me.level + 1),
       seasonPoints: me.seasonPoints, seasonRank: seasonRank + 1, duelWins: me.duelWins, giftCount: me.giftCount, friendsCount: me.friendsCount,
+      rating: me.rating ?? 1000, battleWins: me.battleWins || 0,
     },
-    season: { number: season.number, startedAt: season.startedAt }, // cari mövsüm
-    topPlayers: topPlayers.map((u, i) => ({ rank: i + 1, id: u._id, username: u.username, level: u.level, points: u.seasonPoints })), // top oyunçular
-    topClans: topClans.map((c, i) => ({ rank: i + 1, id: c._id, name: c.name, points: c.points, memberCount: c.memberCount })), // top klanlar
-    recentDuels, // son duellər
-    stats: { totalUsers }, // ümumi göstərici
-    notifications: { friendRequests, clanRequests, total: friendRequests + clanRequests }, // bildiriş sayğacları
+    season: { number: season.number, startedAt: season.startedAt },
+    topPlayers: topPlayers.map((u, i) => ({ rank: i + 1, id: u._id, username: u.username, level: u.level, points: u.seasonPoints })),
+    topClans: topClans.map((c, i) => ({ rank: i + 1, id: c._id, name: c.name, points: c.points, memberCount: c.memberCount })),
+    recentDuels,
+    myBattles: myBattles.map(duelService.toDTO),
+    liveBattles: liveBattles.map(duelService.toDTO),
+    tournaments: tournaments.map((t) => ({ id: t._id, name: t.name, kind: t.kind, size: t.size, status: t.status, participantCount: t.participantCount, startsAt: t.startsAt || null, currentRound: t.currentRound, rounds: t.rounds })),
+    stats: { totalUsers },
+    notifications: { friendRequests, clanRequests, battleInvites, total: friendRequests + clanRequests + battleInvites },
   } });
 });
 
-module.exports = { getHome }; // xaricə verir
+module.exports = { getHome };

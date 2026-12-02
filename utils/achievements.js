@@ -9,6 +9,11 @@ const ACHIEVEMENTS = [
   { code: 'level_10', name: 'Veteran', description: '10-cu səviyyəyə çat', xp: 250, test: (u) => u.level >= 10 },
   { code: 'friends_5', name: 'Sosial', description: '5 dostun olsun', xp: 60, test: (u) => u.friendsCount >= 5 },
   { code: 'popular_10', name: 'Populyar', description: '10 izləyici topla', xp: 80, test: (u) => u.followersCount >= 10 },
+  // YENİ: fərdi döyüşlər və turnirlər
+  { code: 'battle_first_win', name: 'Duelçi', description: 'İlk fərdi döyüşünü qazan', xp: 60, test: (u) => (u.battleWins || 0) >= 1 },
+  { code: 'battle_wins_10', name: 'Qladiator', description: '10 fərdi döyüş qazan', xp: 250, test: (u) => (u.battleWins || 0) >= 10 },
+  { code: 'rating_1200', name: 'Usta', description: 'Reytinqi 1200-ə çatdır', xp: 200, test: (u) => (u.rating || 0) >= 1200 },
+  { code: 'tournament_champion', name: 'Turnir çempionu', description: 'Fərdi turniri qazan', xp: 300, test: (u) => (u.tournamentWins || 0) >= 1 },
 ];
 
-module.exports = { ACHIEVEMENTS }; // xaricə verir
+module.exports = { ACHIEVEMENTS };

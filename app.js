@@ -1,4 +1,4 @@
-const http = require('http'); // HTTP server (socket.io üçün lazımdır)
+const http = require('http'); // HTTP server (socket.io üçün)
 const express = require('express'); // express
 const helmet = require('helmet'); // təhlükəsizlik başlıqları
 const cors = require('cors'); // CORS
@@ -9,77 +9,85 @@ const { notFound, errorHandler } = require('./middleware/error'); // xəta middl
 const ApiError = require('./utils/ApiError'); // xəta sinfi
 const socket = require('./services/socket'); // socket
 const duelService = require('./services/duelService'); // duel
+const shopService = require('./services/shopService'); // YENİ: mağaza kataloqu
+const scheduler = require('./services/scheduler'); // YENİ: döyüş / turnir taymeri
 
-const app = express(); // tətbiq
+const app = express();
 
-app.disable('x-powered-by'); // "Express" başlığını gizlət
-if (env.TRUST_PROXY) app.set('trust proxy', 1); // proxy arxasında düzgün IP almaq üçün
+app.disable('x-powered-by');
+if (env.TRUST_PROXY) app.set('trust proxy', 1); // proxy arxasında düzgün IP
 
-app.use(helmet()); // təhlükəsizlik başlıqları (XSS, clickjacking və s.)
-app.use(cors({ // yalnız icazəli saytlar
-  origin: (origin, cb) => { // mənbə yoxlaması
+app.use(helmet());
+app.use(cors({
+  origin: (origin, cb) => {
     if (!origin || env.CORS_ORIGINS.includes(origin)) return cb(null, true); // origin yoxdursa (webhook/curl) və ya siyahıdadırsa
-    return cb(new ApiError(403, 'CORS: bu ünvana icazə yoxdur')); // rədd
+    return cb(new ApiError(403, 'CORS: bu ünvana icazə yoxdur'));
   },
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], // icazəli metodlar
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Signature'], // icazəli başlıqlar
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Signature'],
 }));
 
-app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 600, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Çox sorğu göndərdiniz' } })); // ümumi limit
+app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 600, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Çox sorğu göndərdiniz' } }));
 
-// Stripe webhook XAM (raw) body tələb edir: imza body-nin dəqiq baytları ilə yoxlanır. Mütləq express.json()-dan ƏVVƏL olmalıdır
-app.use('/api/payments/stripe-webhook', express.raw({ type: 'application/json', limit: '1mb' })); // Buffer verir
+// Stripe webhook XAM body tələb edir: MÜTLƏQ express.json()-dan ƏVVƏL
+app.use('/api/payments/stripe-webhook', express.raw({ type: 'application/json', limit: '1mb' }));
 
-app.use(express.json({ limit: '10kb', verify: (req, res, buf) => { req.rawBody = buf; } })); // JSON oxu (10KB limit) + köhnə webhook imzası üçün xam body
+app.use(express.json({ limit: '10kb', verify: (req, res, buf) => { req.rawBody = buf; } })); // JSON + köhnə webhook imzası üçün xam body
 
-app.get('/health', (req, res) => res.json({ success: true, status: 'ok' })); // sağlamlıq yoxlaması
+app.get('/health', (req, res) => res.json({ success: true, status: 'ok' }));
 
 app.use('/api/auth', require('./routers/authRouter')); // giriş/qeydiyyat
-app.use('/api/home', require('./routers/homeRouter')); // Ana səhifə (aktiv duel, göstəricilər, bildiriş sayğacları)
-app.use('/api/users', require('./routers/userRouter')); // istifadəçilər (profil, axtarış, izləmə)
+app.use('/api/home', require('./routers/homeRouter')); // Ana səhifə
+app.use('/api/users', require('./routers/userRouter')); // profil, axtarış, izləmə
 app.use('/api/clans', require('./routers/clanRouter')); // klanlar
-app.use('/api/duels', require('./routers/duelRouter')); // döyüşlər + hədiyyələr
-app.use('/api/chat', require('./routers/chatRouter')); // mesajlar (+ oxunmamış, oxundu, şikayət)
-app.use('/api/groups', require('./routers/groupRouter')); // YENİ: qrup çatları
-app.use('/api/blocks', require('./routers/blockRouter')); // YENİ: istifadəçi bloklama
-app.use('/api/wallet', require('./routers/walletRouter')); // pul kisəsi: balans və çıxarış
+app.use('/api/duels', require('./routers/duelRouter')); // döyüşlər + hədiyyələr (bütün növlər)
+app.use('/api/battles', require('./routers/battleRouter')); // YENİ: fərdi və klan döyüşləri (çağırış / qəbul)
+app.use('/api/tournaments', require('./routers/tournamentRouter')); // YENİ: turnirlər
+app.use('/api/shop', require('./routers/shopRouter')); // YENİ: virtual mağaza
+app.use('/api/chat', require('./routers/chatRouter')); // mesajlar
+app.use('/api/groups', require('./routers/groupRouter')); // qrup çatları
+app.use('/api/blocks', require('./routers/blockRouter')); // bloklama
+app.use('/api/wallet', require('./routers/walletRouter')); // balans və çıxarış
 app.use('/api/payments', require('./routers/paymentRouter')); // ödənişlər
-app.use('/api/friends', require('./routers/friendRouter')); // dostluq (İcma)
+app.use('/api/friends', require('./routers/friendRouter')); // dostluq
 app.use('/api/progress', require('./routers/progressRouter')); // XP, nailiyyət, reytinq, mövsüm
 app.use('/api/clan-hub', require('./routers/clanHubRouter')); // klan çatı, üzvlər, statistika
-app.use('/api/admin/seasons', require('./routers/adminSeasonRouter')); // mövsüm idarəsi (mütləq '/api/admin'-dən ƏVVƏL)
+app.use('/api/admin/seasons', require('./routers/adminSeasonRouter')); // mövsüm idarəsi ('/api/admin'-dən ƏVVƏL)
 app.use('/api/admin', require('./routers/adminRouter')); // admin
-app.use(notFound); // tapılmayan marşrut
-app.use(errorHandler); // mərkəzi xəta emalı (həmişə ən sonda)
+app.use(notFound);
+app.use(errorHandler); // həmişə ən sonda
 
-async function start() { // serveri işə salır
-  await connectDB(); // bazaya qoşul
-  await duelService.ensureActiveDuel(); // aktiv duel olduğundan əmin ol
-  const server = http.createServer(app); // HTTP server
-  socket.init(server); // socket-i qoş
-  server.listen(env.PORT, () => console.log(`🚀 Server http://localhost:${env.PORT} ünvanında işləyir (${env.NODE_ENV})`)); // dinləməyə başla
+async function start() {
+  await connectDB();
+  await duelService.ensureActiveDuel(); // aktiv şəhər dueli
+  await shopService.ensureDefaults(); // YENİ: boş mağazaya standart əşyalar + keş
+  const server = http.createServer(app);
+  socket.init(server);
+  server.listen(env.PORT, () => console.log(`🚀 Server http://localhost:${env.PORT} ünvanında işləyir (${env.NODE_ENV})`));
+  scheduler.start(env.SCHEDULER_INTERVAL_MS); // YENİ: vaxtı bitən döyüşlər, çağırışlar, turnirlər
 
-  let closing = false; // təkrar bağlanmanın qarşısı
-  const shutdown = async (signal) => { // səliqəli dayandırma
-    if (closing) return; // artıq bağlanır
-    closing = true; // bayraq
-    console.log(`\n${signal} alındı, server bağlanır...`); // məlumat
-    setTimeout(() => process.exit(1), 10000).unref(); // 10 san-də bağlanmasa məcburi çıx
-    await socket.close(); // socket-i bağla
-    server.close(async () => { // HTTP-ni bağla
-      await disconnectDB(); // bazanı bağla
-      process.exit(0); // uğurla çıx
+  let closing = false;
+  const shutdown = async (signal) => {
+    if (closing) return;
+    closing = true;
+    console.log(`\n${signal} alındı, server bağlanır...`);
+    setTimeout(() => process.exit(1), 10000).unref();
+    scheduler.stop();
+    await socket.close();
+    server.close(async () => {
+      await disconnectDB();
+      process.exit(0);
     });
   };
-  process.on('SIGINT', () => shutdown('SIGINT')); // Ctrl+C
-  process.on('SIGTERM', () => shutdown('SIGTERM')); // hosting dayandırması
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-process.on('unhandledRejection', (reason) => console.error('⚠️ Tutulmayan promise xətası:', reason)); // server çökməsin, loga yazılsın
-process.on('uncaughtException', (err) => { console.error('💥 Gözlənilməz xəta:', err); process.exit(1); }); // təhlükəsiz vəziyyət itibsə yenidən başlat
+process.on('unhandledRejection', (reason) => console.error('⚠️ Tutulmayan promise xətası:', reason));
+process.on('uncaughtException', (err) => { console.error('💥 Gözlənilməz xəta:', err); process.exit(1); });
 
-if (require.main === module) { // fayl birbaşa işə salınıbsa
-  start().catch((err) => { console.error('❌ Server başlamadı:', err.message); process.exit(1); }); // başlat
+if (require.main === module) {
+  start().catch((err) => { console.error('❌ Server başlamadı:', err.message); process.exit(1); });
 }
 
-module.exports = { app, start }; // test üçün
+module.exports = { app, start };

@@ -1,42 +1,70 @@
 const Message = require('../models/Message'); // mesaj modeli
+const User = require('../models/User'); // istifadəçi
 const chatService = require('../services/chatService'); // mesaj göndərmə
 const unreadService = require('../services/unreadService'); // oxunmamış sayğacı
 const reportService = require('../services/reportService'); // şikayət
 const blockService = require('../services/blockService'); // bloklama
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
-const getGlobal = asyncHandler(async (req, res) => { // ümumi çat tarixçəsi
-  const { limit } = req.valid.query; // limit
-  const muted = await blockService.idsBlockedBy(req.user._id); // blokladıqlarımın mesajları gizlənir
-  const items = await Message.find({ type: 'global', sender: { $nin: muted } }).sort({ createdAt: -1 }).limit(limit); // son mesajlar
-  res.json({ success: true, data: items.reverse().map(Message.toDTO) }); // köhnədən yeniyə sıralayıb qaytarır
+const beforeFilter = (before) => (before ? { createdAt: { $lt: new Date(before) } } : {}); // köhnə mesajları yükləmək üçün
+
+const getGlobal = asyncHandler(async (req, res) => { // ümumi çat
+  const { limit, before } = req.valid.query;
+  const muted = await blockService.idsBlockedBy(req.user._id);
+  const items = await Message.find({ type: 'global', sender: { $nin: muted }, ...beforeFilter(before) }).sort({ createdAt: -1 }).limit(limit);
+  res.json({ success: true, data: items.reverse().map(Message.toDTO) });
 });
 
-const getPrivate = asyncHandler(async (req, res) => { // iki nəfər arasındakı şəxsi yazışma
-  const { limit } = req.valid.query; // limit
-  const me = req.user._id; // mən
-  const other = req.params.userId; // qarşı tərəf
-  const items = await Message.find({ type: 'private', $or: [{ sender: me, recipient: other }, { sender: other, recipient: me }] }).sort({ createdAt: -1 }).limit(limit); // yalnız bu ikisinin mesajları
-  res.json({ success: true, data: items.reverse().map(Message.toDTO) }); // cavab
+const getPrivate = asyncHandler(async (req, res) => { // iki nəfər arasındakı yazışma
+  const { limit, before } = req.valid.query;
+  const me = req.user._id;
+  const other = req.params.userId;
+  const items = await Message.find({ type: 'private', $or: [{ sender: me, recipient: other }, { sender: other, recipient: me }], ...beforeFilter(before) })
+    .sort({ createdAt: -1 }).limit(limit);
+  res.json({ success: true, data: items.reverse().map(Message.toDTO) });
 });
 
-const send = asyncHandler(async (req, res) => { // REST ilə mesaj göndər (socket işləməzsə ehtiyat)
-  const { text, to } = req.body; // məlumat
-  const dto = to ? await chatService.sendPrivate(req.user, to, text) : await chatService.sendGlobal(req.user, text); // blok yoxlaması servisdədir
-  res.status(201).json({ success: true, data: dto }); // cavab
+const conversations = asyncHandler(async (req, res) => { // YENİ: şəxsi söhbətlər siyahısı (son mesaj + oxunmamış say)
+  const me = req.user._id;
+  const { limit } = req.valid.query;
+  const muted = await blockService.idsBlockedBy(me);
+  const rows = await Message.aggregate([
+    { $match: { type: 'private', $or: [{ sender: me }, { recipient: me }] } },
+    { $sort: { createdAt: -1 } },
+    { $group: {
+      _id: { $cond: [{ $eq: ['$sender', me] }, '$recipient', '$sender'] }, // qarşı tərəf
+      last: { $first: '$$ROOT' },
+      unread: { $sum: { $cond: [{ $and: [{ $eq: ['$recipient', me] }, { $eq: ['$unread', true] }] }, 1, 0] } },
+    } },
+    { $match: { _id: { $nin: muted } } },
+    { $sort: { 'last.createdAt': -1 } },
+    { $limit: limit },
+  ]);
+  const users = await User.find({ _id: { $in: rows.map((r) => r._id) } }).select('username avatarUrl isBanned').lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  res.json({ success: true, data: rows.filter((r) => byId.has(String(r._id))).map((r) => {
+    const u = byId.get(String(r._id));
+    return { userId: r._id, username: u.username, avatarUrl: u.avatarUrl || '', isBanned: !!u.isBanned, unread: Math.min(r.unread, 99), lastMessage: Message.toDTO(r.last) };
+  }) });
 });
 
-const unread = asyncHandler(async (req, res) => { // YENİ: bütün oxunmamış sayğaclar
+const send = asyncHandler(async (req, res) => { // REST ilə mesaj (socket işləməzsə)
+  const { text, to } = req.body;
+  const dto = to ? await chatService.sendPrivate(req.user, to, text) : await chatService.sendGlobal(req.user, text);
+  res.status(201).json({ success: true, data: dto });
+});
+
+const unread = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await unreadService.summary(req.user._id) });
 });
 
-const markRead = asyncHandler(async (req, res) => { // YENİ: çatı oxunmuş say
+const markRead = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await unreadService.markRead(req.user._id, req.body.scope, req.body.id) });
 });
 
-const reportMessage = asyncHandler(async (req, res) => { // YENİ: mesajı şikayət et
+const reportMessage = asyncHandler(async (req, res) => {
   const data = await reportService.create(req.user._id, req.params.id, req.body.reason, req.body.note);
   res.status(201).json({ success: true, data });
 });
 
-module.exports = { getGlobal, getPrivate, send, unread, markRead, reportMessage }; // xaricə verir
+module.exports = { getGlobal, getPrivate, conversations, send, unread, markRead, reportMessage };

@@ -9,11 +9,12 @@ const PERMS = {
   pin: ['leader', 'deputy'], // elanı sancmaq / başqasının elanını silmək
   invite: ['leader', 'deputy'], // dəvət kodu
   kick: ['leader', 'deputy'], // üzvü çıxarmaq (yalnız özündən aşağı rütbəni)
+  battle: ['leader', 'deputy'], // YENİ: klan döyüşünə çağırmaq / qəbul etmək / turnirə yazılmaq
   setRoles: ['leader'], // rol təyin etmək
   editSettings: ['leader'], // klan parametrləri
 };
 
-// Lider klan.leader ilə təyin olunur (köhnə klanlarla uyğunluq üçün), qalanlar user.clanRole ilə
+// Lider klan.leader ilə təyin olunur, qalanlar user.clanRole ilə
 const roleOf = (clan, user) => {
   if (String(clan.leader) === String(user._id)) return 'leader';
   return ['deputy', 'officer'].includes(user.clanRole) ? user.clanRole : 'member';

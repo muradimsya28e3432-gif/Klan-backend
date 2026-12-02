@@ -1,36 +1,42 @@
 const express = require('express'); // express
+const rateLimit = require('express-rate-limit'); // limit
 const { z } = require('zod'); // yoxlama
 const { validate, objectId } = require('../middleware/validate'); // validasiya
-const { protect } = require('../middleware/auth'); // token yoxlaması
+const { protect } = require('../middleware/auth'); // token
 const {
-  getMyProfile, updateMyProfile, getProfile, search, toggleFollow, myFollowers, myFollowing, myGifts,
-} = require('../controllers/userController'); // controller-lər
+  getMyProfile, updateMyProfile, getProfile, search, toggleFollow, myFollowers, myFollowing, userFollowers, userFollowing, myGifts,
+} = require('../controllers/userController');
 
-const router = express.Router(); // router
-router.use(protect); // bütün marşrutlar giriş tələb edir
+const router = express.Router();
+router.use(protect);
 
-const searchQuery = z.object({ // axtarış parametrləri
-  q: z.string().trim().max(30).default('').refine((v) => v.length === 0 || v.length >= 2, 'Ən az 2 simvol'), // boş = hamısı, 1 simvol = xəta, 2+ = axtarış
-  type: z.enum(['all', 'users', 'clans']).default('all'), // nəyi axtarırıq
-  limit: z.coerce.number().int().min(1).max(30).default(20), // nəticə sayı
+const followLimiter = rateLimit({ windowMs: 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Çox sürətlisiniz' } }); // izləmə spamına qarşı
+const idParams = z.object({ id: objectId });
+
+const searchQuery = z.object({
+  q: z.string().trim().max(30).default('').refine((v) => v.length === 0 || v.length >= 2, 'Ən az 2 simvol'),
+  type: z.enum(['all', 'users', 'clans']).default('all'),
+  limit: z.coerce.number().int().min(1).max(30).default(20),
 });
 
-const urlOrEmpty = z.string().trim().max(300).refine((v) => v === '' || /^https:\/\/\S+$/i.test(v), 'Yalnız https:// ünvanı olmalıdır'); // profil şəkli
-const profileBody = z.object({ // YENİ: profil redaktəsi
-  bio: z.string().trim().max(200).optional(), // boş = sil
-  avatarUrl: urlOrEmpty.optional(), // boş = sil
+const urlOrEmpty = z.string().trim().max(300).refine((v) => v === '' || /^https:\/\/\S+$/i.test(v), 'Yalnız https:// ünvanı olmalıdır');
+const profileBody = z.object({
+  bio: z.string().trim().max(200).optional(),
+  avatarUrl: urlOrEmpty.optional(),
 }).strict().refine((o) => Object.keys(o).length > 0, 'Heç nə dəyişdirilməyib');
 
-// ⚠️ "/me..." marşrutları MÜTLƏQ "/:id"-dən əvvəl olmalıdır, yoxsa "me" ID kimi qəbul olunar
-router.get('/me', getMyProfile); // profilim
-router.patch('/me', validate({ body: profileBody }), updateMyProfile); // YENİ: bio / avatar dəyiş
-router.get('/me/followers', myFollowers); // məni izləyənlər
-router.get('/me/following', myFollowing); // mənim izlədiklərim
-router.get('/me/gifts', myGifts); // atdığım hədiyyələr
+// ⚠️ "/me..." və "/search" marşrutları MÜTLƏQ "/:id"-dən əvvəl olmalıdır
+router.get('/me', getMyProfile);
+router.patch('/me', validate({ body: profileBody }), updateMyProfile);
+router.get('/me/followers', myFollowers);
+router.get('/me/following', myFollowing);
+router.get('/me/gifts', myGifts);
 
-router.get('/search', validate({ query: searchQuery }), search); // istifadəçi + klan axtarışı
+router.get('/search', validate({ query: searchQuery }), search);
 
-router.get('/:id', validate({ params: z.object({ id: objectId }) }), getProfile); // başqasının profili
-router.post('/:id/follow', validate({ params: z.object({ id: objectId }) }), toggleFollow); // izlə/çıx
+router.get('/:id', validate({ params: idParams }), getProfile);
+router.get('/:id/followers', validate({ params: idParams }), userFollowers); // YENİ
+router.get('/:id/following', validate({ params: idParams }), userFollowing); // YENİ
+router.post('/:id/follow', followLimiter, validate({ params: idParams }), toggleFollow);
 
-module.exports = router; // xaricə verir
+module.exports = router;
