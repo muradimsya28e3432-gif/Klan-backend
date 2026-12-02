@@ -1,4 +1,4 @@
-// Virtual mağaza: kosmetik əşyalar (çərçivə, nişan, ad rəngi, titul, çat balonu), alış, inventar, geyindirmə
+// Virtual mağaza: kosmetik əşyalar (avatar, çərçivə, nişan, ad rəngi, titul, çat balonu), alış, inventar, geyindirmə
 const mongoose = require('mongoose'); // ID yoxlaması
 const ShopItem = require('../models/ShopItem'); // kataloq
 const UserItem = require('../models/UserItem'); // inventar
@@ -7,13 +7,14 @@ const walletService = require('./walletService'); // balans
 const revenueService = require('./revenueService'); // platforma gəliri
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 
-const TYPES = ['frame', 'badge', 'nameColor', 'title', 'bubble'];
+const TYPES = ['avatar', 'frame', 'badge', 'nameColor', 'title', 'bubble'];
 const STYLE_RE = /^[a-z0-9_-]{2,40}$/; // frontend-də hazır üslub açarı
 const HTTPS_RE = /^https:\/\/\S+$/i;
 
 function validateValue(type, value) { // növə görə dəyər yoxlaması
   const v = String(value || '').trim();
   const ok = {
+    avatar: STYLE_RE.test(v) || (HTTPS_RE.test(v) && v.length <= 300), // hazır avatar açarı və ya https şəkil
     nameColor: /^#[0-9a-fA-F]{6}$/.test(v),
     badge: v.length >= 1 && [...v].length <= 8,
     title: v.length >= 2 && v.length <= 24 && !/[\u0000-\u001F\u007F<>]/.test(v),
@@ -149,7 +150,11 @@ async function adminUpdate(id, patch) {
   return itemDTO(item, { sold: item.sold });
 }
 
-const DEFAULTS = [ // ilk işə salınmada boş kataloqa yazılır
+const DEFAULTS = [ // standart kataloq: çatışmayan kodlar hər işə salınmada əlavə olunur (admin dəyişiklikləri toxunulmur)
+  { code: 'avatar_knight', name: 'Cəngavər avatarı', type: 'avatar', value: 'knight', price: 300, rarity: 'rare' },
+  { code: 'avatar_wolf', name: 'Qurd avatarı', type: 'avatar', value: 'wolf', price: 300, rarity: 'rare' },
+  { code: 'avatar_dragon', name: 'Əjdaha avatarı', type: 'avatar', value: 'dragon', price: 1200, rarity: 'epic', minLevel: 5 },
+  { code: 'avatar_phoenix', name: 'Feniks avatarı', type: 'avatar', value: 'phoenix', price: 2500, rarity: 'legendary', minLevel: 10, stock: 100 },
   { code: 'frame_bronze', name: 'Bürünc çərçivə', type: 'frame', value: 'bronze', price: 100, rarity: 'common' },
   { code: 'frame_silver', name: 'Gümüş çərçivə', type: 'frame', value: 'silver', price: 300, rarity: 'rare', minLevel: 3 },
   { code: 'frame_gold', name: 'Qızıl çərçivə', type: 'frame', value: 'gold', price: 800, rarity: 'epic', minLevel: 5 },
@@ -165,9 +170,10 @@ const DEFAULTS = [ // ilk işə salınmada boş kataloqa yazılır
   { code: 'bubble_neon', name: 'Neon balon', type: 'bubble', value: 'neon', price: 250, rarity: 'rare' },
 ];
 
-async function ensureDefaults() {
-  if ((await ShopItem.estimatedDocumentCount()) === 0) {
-    await ShopItem.insertMany(DEFAULTS.map((d, i) => ({ ...d, sort: i })), { ordered: false }).catch((e) => { if (e.code !== 11000) throw e; });
+async function ensureDefaults() { // yalnız olmayan kodları əlavə edir
+  for (let i = 0; i < DEFAULTS.length; i += 1) {
+    await ShopItem.updateOne({ code: DEFAULTS[i].code }, { $setOnInsert: { ...DEFAULTS[i], sort: i } }, { upsert: true })
+      .catch((e) => { if (e.code !== 11000) throw e; });
   }
   await refreshCache();
 }
