@@ -1,116 +1,400 @@
+const env = require('../config/env'); // CLIENT_URL (dəvət linki üçün)
 const Clan = require('../models/Clan'); // klan
 const User = require('../models/User'); // istifadəçi
-const ClanRequest = require('../models/ClanRequest'); // klana qoşulma istəkləri
+const ClanRequest = require('../models/ClanRequest'); // qoşulma istəkləri
+const ClanAnnouncement = require('../models/ClanAnnouncement'); // elanlar
+const ClanHistory = require('../models/ClanHistory'); // tarixçə
+const clanService = require('../services/clanService'); // klan məntiqi
 const socket = require('../services/socket'); // real vaxt bildirişi
+const { CLAN_ACHIEVEMENTS } = require('../utils/clanAchievements'); // nailiyyət kataloqu
+const { RANK, LIMITS, roleOf, can, outranks, permissionsOf } = require('../utils/clanPerms'); // rollar
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
 const MAX_MEMBERS = 500; // klanda maksimum üzv
-const toDTO = (c) => ({ id: c._id, name: c.name, memberCount: c.memberCount, leader: c.leader && c.leader.username ? c.leader.username : null }); // format
+const TAKEN_MSG = 'Oyunçu artıq başqa klandadır'; // accept zamanı yarış vəziyyəti mesajı
 
-const list = asyncHandler(async (req, res) => { // klanlar siyahısı
-  const { page, limit } = req.valid.query; // səhifələmə
-  const clans = await Clan.find().sort({ memberCount: -1 }).skip((page - 1) * limit).limit(limit).populate('leader', 'username'); // siyahı
-  res.json({ success: true, data: clans.map(toDTO) }); // cavab
+const toDTO = (c) => ({ // siyahı formatı (köhnə sahələr saxlanılıb)
+  id: c._id, publicId: c.publicId || null, name: c.name, memberCount: c.memberCount,
+  leader: c.leader && c.leader.username ? c.leader.username : null,
+  logoUrl: c.logoUrl || '', description: c.description || '', joinPolicy: c.joinPolicy || 'request',
+  level: clanService.clanLevel(c.totalPoints || 0),
 });
 
-const getOne = asyncHandler(async (req, res) => { // bir klan
-  const clan = await Clan.findById(req.params.id).populate('leader', 'username'); // tap
-  if (!clan) throw new ApiError(404, 'Klan tapılmadı'); // yoxdur
-  res.json({ success: true, data: toDTO(clan) }); // cavab
+const inviteLink = (code) => (env.CLIENT_URL ? `${env.CLIENT_URL}/klans?invite=${code}` : null); // dəvət linki
+
+const loadMyClan = async (req) => { // mənim klanım + rolum
+  if (!req.user.clan) throw new ApiError(403, 'Klanda deyilsiniz');
+  const clan = await Clan.findById(req.user.clan);
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  return { clan, role: roleOf(clan, req.user) };
+};
+const need = (role, perm) => { if (!can(role, perm)) throw new ApiError(403, 'Bu əməliyyat üçün icazəniz yoxdur'); };
+
+async function addMember(clan, userId) { // atomik üzv əlavə etmə (yer ayır + istifadəçini yaz + digər istəkləri bağla)
+  if (!(await User.exists({ _id: userId, isBanned: false }))) throw new ApiError(404, 'İstifadəçi tapılmadı'); // bloklanmış oyunçu qəbul olunmur
+  const reserved = await Clan.findOneAndUpdate({ _id: clan._id, memberCount: { $lt: MAX_MEMBERS } }, { $inc: { memberCount: 1 } }, { new: true });
+  if (!reserved) throw new ApiError(409, 'Klan doludur');
+  const claimed = await User.findOneAndUpdate({ _id: userId, clan: null }, { $set: { clan: clan._id, clanRole: 'member', clanJoinedAt: new Date() } });
+  if (!claimed) { // arada başqa klana girib
+    await Clan.updateOne({ _id: clan._id }, { $inc: { memberCount: -1 } });
+    throw new ApiError(409, TAKEN_MSG);
+  }
+  await ClanRequest.updateMany({ user: userId, status: 'pending' }, { $set: { status: 'rejected' } });
+  socket.joinClanRoom(String(userId), String(clan._id)); // canlı klan otağına qoş
+  return reserved;
+}
+
+async function notifyManagers(clan, event, data) { // lider + köməkçi + zabitlərə canlı bildiriş
+  const staff = await User.find({ clan: clan._id, clanRole: { $in: ['deputy', 'officer'] } }).select('_id').lean();
+  new Set([String(clan.leader), ...staff.map((u) => String(u._id))]).forEach((id) => socket.emitToUser(id, event, data));
+}
+
+async function buildProfile(clan, viewer) { // tam klan profili
+  await clanService.ensurePublicId(clan);
+  const owned = await clanService.checkAchievements(clan);
+  const isMember = !!viewer.clan && String(viewer.clan) === String(clan._id);
+  const role = isMember ? roleOf(clan, viewer) : null;
+  const perms = role ? permissionsOf(role) : {};
+  const [rank, totalRank, leader, pending, topUsers, recent] = await Promise.all([
+    Clan.countDocuments({ points: { $gt: clan.points } }), // mövsüm yeri
+    Clan.countDocuments({ totalPoints: { $gt: clan.totalPoints } }), // ümumi yer
+    User.findById(clan.leader).select('username').lean(),
+    !viewer.clan ? ClanRequest.exists({ clan: clan._id, user: viewer._id, status: 'pending' }) : null, // yalnız klansız oyunçu üçün
+    User.find({ clan: clan._id, isBanned: false }).sort({ seasonPoints: -1 }).limit(5).select('username level seasonPoints clanRole').lean(), // ən yaxşı 5 üzv
+    ClanHistory.find({ clan: clan._id }).sort({ createdAt: -1 }).limit(5).lean(), // son 5 hadisə
+  ]);
+  const level = clanService.clanLevel(clan.totalPoints);
+  const games = clan.wins + clan.losses + clan.draws;
+  const inviteValid = clan.inviteCode && (!clan.inviteExpiresAt || clan.inviteExpiresAt > new Date());
+  return {
+    id: clan._id, publicId: clan.publicId, name: clan.name, description: clan.description, rules: clan.rules,
+    logoUrl: clan.logoUrl, coverUrl: clan.coverUrl, joinPolicy: clan.joinPolicy, minLevel: clan.minLevel,
+    leader: leader ? leader.username : null, leaderId: clan.leader, createdAt: clan.createdAt,
+    level, levelFrom: clanService.pointsForLevel(level), levelTo: clanService.pointsForLevel(level + 1), // proqres zolağı üçün
+    memberCount: clan.memberCount, maxMembers: MAX_MEMBERS,
+    stats: {
+      points: clan.points, totalPoints: clan.totalPoints, rank: rank + 1, totalRank: totalRank + 1,
+      wins: clan.wins, losses: clan.losses, draws: clan.draws, winRate: games ? Math.round((clan.wins / games) * 100) : 0,
+    },
+    topMembers: topUsers.map((u) => ({ id: u._id, username: u.username, level: u.level, role: roleOf(clan, u), points: u.seasonPoints })),
+    recentHistory: recent.map((h) => ({ id: h._id, type: h.type, title: h.title, result: h.result, points: h.points, createdAt: h.createdAt })),
+    trophies: (clan.trophies || []).map((t) => ({ season: t.season, place: t.place, name: t.name, earnedAt: t.earnedAt })),
+    achievements: CLAN_ACHIEVEMENTS.map((a) => ({ code: a.code, name: a.name, description: a.description, unlocked: owned.includes(a.code) })),
+    viewer: {
+      isMember, role, permissions: perms, pending: !!pending,
+      canJoin: !viewer.clan && !pending && clan.joinPolicy !== 'closed' && clan.memberCount < MAX_MEMBERS && viewer.level >= clan.minLevel,
+      invite: perms.invite && inviteValid ? { code: clan.inviteCode, link: inviteLink(clan.inviteCode), expiresAt: clan.inviteExpiresAt || null } : null, // yalnız səlahiyyətlilər görür
+    },
+  };
+}
+
+// ---------- Əsas əməliyyatlar ----------
+
+const list = asyncHandler(async (req, res) => { // klanlar siyahısı
+  const { page, limit } = req.valid.query;
+  const clans = await Clan.find().sort({ memberCount: -1 }).skip((page - 1) * limit).limit(limit).populate('leader', 'username');
+  res.json({ success: true, data: clans.map(toDTO) });
+});
+
+const getOne = asyncHandler(async (req, res) => { // bir klan (qısa)
+  const clan = await Clan.findById(req.params.id).populate('leader', 'username');
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  res.json({ success: true, data: toDTO(clan) });
+});
+
+const getProfile = asyncHandler(async (req, res) => { // tam klan profili
+  const clan = await Clan.findById(req.params.id);
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  res.json({ success: true, data: await buildProfile(clan, req.user) });
+});
+
+const myClan = asyncHandler(async (req, res) => { // mənim klanımın profili (klan yoxdursa null)
+  if (!req.user.clan) return res.json({ success: true, data: null });
+  const clan = await Clan.findById(req.user.clan);
+  if (!clan) return res.json({ success: true, data: null });
+  res.json({ success: true, data: await buildProfile(clan, req.user) });
 });
 
 const create = asyncHandler(async (req, res) => { // klan yarat
-  if (req.user.clan) throw new ApiError(409, 'Artıq klandasınız'); // bir klan qaydası
-  let clan; // klan
-  try { // yarat
-    clan = await Clan.create({ name: req.body.name, leader: req.user._id }); // bazaya yaz
-  } catch (e) { // xəta
-    if (e.code === 11000) throw new ApiError(409, 'Bu klan adı artıq mövcuddur'); // təkrar ad
-    throw e; // başqa xəta
+  if (req.user.clan) throw new ApiError(409, 'Artıq klandasınız');
+  let clan;
+  try {
+    clan = await Clan.create({ name: req.body.name, leader: req.user._id });
+  } catch (e) {
+    if (e.code === 11000) throw new ApiError(409, 'Bu klan adı artıq mövcuddur');
+    throw e;
   }
-  const claimed = await User.findOneAndUpdate({ _id: req.user._id, clan: null }, { $set: { clan: clan._id } }); // atomik klana təyin et
-  if (!claimed) { // yarış vəziyyəti: arada başqa klana girib
-    await Clan.deleteOne({ _id: clan._id }); // yaradılanı sil
-    throw new ApiError(409, 'Artıq klandasınız'); // bildir
+  const claimed = await User.findOneAndUpdate({ _id: req.user._id, clan: null }, { $set: { clan: clan._id, clanRole: 'leader', clanJoinedAt: new Date() } });
+  if (!claimed) {
+    await Clan.deleteOne({ _id: clan._id });
+    throw new ApiError(409, 'Artıq klandasınız');
   }
-  res.status(201).json({ success: true, data: toDTO(clan) }); // cavab
+  await clanService.ensurePublicId(clan); // unikal ID
+  socket.joinClanRoom(String(req.user._id), String(clan._id));
+  res.status(201).json({ success: true, data: toDTO(clan) });
 });
 
-const join = asyncHandler(async (req, res) => { // klana qoşulmaq üçün İSTƏK göndər
-  if (req.user.clan) throw new ApiError(409, 'Artıq klandasınız'); // artıq klandadır
-  const clan = await Clan.findById(req.params.id); // klan
-  if (!clan) throw new ApiError(404, 'Klan tapılmadı'); // yoxdur
-  if (clan.memberCount >= MAX_MEMBERS) throw new ApiError(409, 'Klan doludur'); // dolu
-  let request; // istək
-  try { // yarat
-    request = await ClanRequest.create({ clan: clan._id, user: req.user._id, username: req.user.username }); // yaz
-  } catch (e) { // xəta
-    if (e.code === 11000) throw new ApiError(409, 'Bu klana artıq istək göndərmisiniz'); // təkrar istək
-    throw e; // başqa xəta
+const updateSettings = asyncHandler(async (req, res) => { // klan parametrləri (yalnız lider)
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'editSettings');
+  const allowed = ['description', 'rules', 'logoUrl', 'coverUrl', 'joinPolicy', 'minLevel'];
+  const set = {};
+  for (const k of allowed) if (req.body[k] !== undefined) set[k] = req.body[k];
+  await Clan.updateOne({ _id: clan._id }, { $set: set });
+  const fresh = await Clan.findById(clan._id);
+  socket.emitToClan(String(clan._id), 'clan:updated', { clanId: clan._id });
+  res.json({ success: true, data: await buildProfile(fresh, req.user) });
+});
+
+// ---------- Qoşulma ----------
+
+const join = asyncHandler(async (req, res) => { // açıq klan: dərhal; müraciətli klan: istək; qapalı: yalnız kodla
+  if (req.user.clan) throw new ApiError(409, 'Artıq klandasınız');
+  const clan = await Clan.findById(req.params.id);
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  if (clan.joinPolicy === 'closed') throw new ApiError(403, 'Bu klan yalnız dəvət kodu ilə üzv qəbul edir');
+  if (req.user.level < clan.minLevel) throw new ApiError(403, `Bu klana qoşulmaq üçün ən az ${clan.minLevel}-ci səviyyə lazımdır`);
+  if (clan.memberCount >= MAX_MEMBERS) throw new ApiError(409, 'Klan doludur');
+
+  if (clan.joinPolicy === 'open') { // dərhal qoşul
+    const updated = await addMember(clan, req.user._id);
+    socket.emitToClan(String(clan._id), 'clan:member-joined', { userId: req.user._id, username: req.user.username });
+    return res.json({ success: true, data: { joined: true, clan: toDTO(updated) } });
   }
-  socket.emitToUser(String(clan.leader), 'clan:request', { // klan sahibinə canlı bildiriş
-    id: request._id, clanId: clan._id, clanName: clan.name, userId: req.user._id, username: req.user.username, createdAt: request.createdAt, // istək göndərənin adı daxildir
+
+  let request;
+  try {
+    request = await ClanRequest.create({ clan: clan._id, user: req.user._id, username: req.user.username });
+  } catch (e) {
+    if (e.code === 11000) throw new ApiError(409, 'Bu klana artıq istək göndərmisiniz');
+    throw e;
+  }
+  await notifyManagers(clan, 'clan:request', { // səlahiyyətlilərə canlı bildiriş
+    id: request._id, clanId: clan._id, clanName: clan.name, userId: req.user._id, username: req.user.username, createdAt: request.createdAt,
   });
-  res.status(201).json({ success: true, data: { requestId: request._id, status: 'pending' } }); // cavab
+  res.status(201).json({ success: true, data: { requestId: request._id, status: 'pending' } });
 });
 
-const incomingRequests = asyncHandler(async (req, res) => { // klan sahibinin gözləyən istəkləri (oflayn olanda da görsün)
-  const clan = await Clan.findOne({ leader: req.user._id }); // mənim klanım
-  if (!clan) return res.json({ success: true, data: [] }); // lider deyil
-  const items = await ClanRequest.find({ clan: clan._id, status: 'pending' }).sort({ createdAt: -1 }).limit(50).lean(); // siyahı
-  res.json({ success: true, data: items.map((r) => ({ id: r._id, userId: r.user, username: r.username, clanName: clan.name, createdAt: r.createdAt })) }); // cavab
+const joinByCode = asyncHandler(async (req, res) => { // dəvət kodu ilə qoşul (qapalı klanlara da)
+  if (req.user.clan) throw new ApiError(409, 'Artıq klandasınız');
+  const clan = await Clan.findOne({ inviteCode: req.body.code.toUpperCase() });
+  if (!clan || (clan.inviteExpiresAt && clan.inviteExpiresAt < new Date())) throw new ApiError(404, 'Dəvət kodu yanlışdır və ya vaxtı bitib');
+  const updated = await addMember(clan, req.user._id);
+  socket.emitToClan(String(clan._id), 'clan:member-joined', { userId: req.user._id, username: req.user.username });
+  res.json({ success: true, data: { joined: true, clan: toDTO(updated) } });
 });
 
-const myRequests = asyncHandler(async (req, res) => { // mənim göndərdiyim istəklər (rədd olunanı oflayn görmək üçün)
-  const items = await ClanRequest.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(20).populate('clan', 'name').lean(); // siyahı
-  res.json({ success: true, data: items.map((r) => ({ id: r._id, clanName: r.clan ? r.clan.name : null, status: r.status, message: r.status === 'rejected' ? 'Klan sahibi tərəfindən qəbul edilmədiniz' : null })) }); // cavab
+const previewInvite = asyncHandler(async (req, res) => { // dəvət linkinə klik: qoşulmazdan əvvəl klanı göstər
+  const clan = await Clan.findOne({ inviteCode: String(req.params.code).toUpperCase() }).populate('leader', 'username');
+  if (!clan || (clan.inviteExpiresAt && clan.inviteExpiresAt < new Date())) throw new ApiError(404, 'Dəvət kodu yanlışdır və ya vaxtı bitib');
+  res.json({ success: true, data: { ...toDTO(clan), coverUrl: clan.coverUrl || '', rules: clan.rules || '', minLevel: clan.minLevel, full: clan.memberCount >= MAX_MEMBERS } });
 });
 
-const loadMyPendingRequest = async (requestId, leaderId) => { // istək + sahiblik yoxlaması
-  const request = await ClanRequest.findOne({ _id: requestId, status: 'pending' }); // gözləyən istək
-  if (!request) throw new ApiError(404, 'İstək tapılmadı və ya artıq cavablandırılıb'); // yoxdur
-  const clan = await Clan.findOne({ _id: request.clan, leader: leaderId }); // yalnız klan sahibi
-  if (!clan) throw new ApiError(403, 'Bu əməliyyat üçün icazəniz yoxdur'); // sahibi deyil
-  return { request, clan }; // nəticə
+const createInvite = asyncHandler(async (req, res) => { // dəvət kodu yarat / yenilə
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'invite');
+  const days = req.body.expiresInDays === undefined ? 7 : req.body.expiresInDays; // null = müddətsiz
+  const expiresAt = days ? new Date(Date.now() + days * 86400000) : null;
+  for (let i = 0; i < 5; i += 1) {
+    const code = clanService.genCode(8);
+    try {
+      await Clan.updateOne({ _id: clan._id }, expiresAt ? { $set: { inviteCode: code, inviteExpiresAt: expiresAt } } : { $set: { inviteCode: code }, $unset: { inviteExpiresAt: 1 } });
+      return res.json({ success: true, data: { code, link: inviteLink(code), expiresAt } });
+    } catch (e) {
+      if (e.code !== 11000) throw e; // təkrar kod olarsa yenidən
+    }
+  }
+  throw new ApiError(500, 'Kod yaradıla bilmədi, yenidən cəhd edin');
+});
+
+const revokeInvite = asyncHandler(async (req, res) => { // dəvət kodunu ləğv et
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'invite');
+  await Clan.updateOne({ _id: clan._id }, { $unset: { inviteCode: 1, inviteExpiresAt: 1 } });
+  res.json({ success: true, data: { revoked: true } });
+});
+
+// ---------- Müraciətlər ----------
+
+const incomingRequests = asyncHandler(async (req, res) => { // klanın gözləyən istəkləri (lider/köməkçi/zabit görür)
+  if (!req.user.clan) return res.json({ success: true, data: [] });
+  const clan = await Clan.findById(req.user.clan);
+  if (!clan || !can(roleOf(clan, req.user), 'manageRequests')) return res.json({ success: true, data: [] });
+  const items = await ClanRequest.find({ clan: clan._id, status: 'pending' }).sort({ createdAt: -1 }).limit(50).lean();
+  res.json({ success: true, data: items.map((r) => ({ id: r._id, userId: r.user, username: r.username, clanName: clan.name, createdAt: r.createdAt })) });
+});
+
+const myRequests = asyncHandler(async (req, res) => { // mənim göndərdiyim istəklər
+  const items = await ClanRequest.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(20).populate('clan', 'name').lean();
+  res.json({ success: true, data: items.map((r) => ({ id: r._id, clanName: r.clan ? r.clan.name : null, status: r.status, message: r.status === 'rejected' ? 'Klan sahibi tərəfindən qəbul edilmədiniz' : null })) });
+});
+
+const cancelRequest = asyncHandler(async (req, res) => { // öz göndərdiyim istəyi geri götür
+  const r = await ClanRequest.findOneAndDelete({ _id: req.params.id, user: req.user._id, status: 'pending' });
+  if (!r) throw new ApiError(404, 'İstək tapılmadı və ya artıq cavablandırılıb');
+  res.json({ success: true, data: { cancelled: true } });
+});
+
+const loadPendingRequest = async (requestId, user) => { // istək + səlahiyyət yoxlaması
+  const request = await ClanRequest.findOne({ _id: requestId, status: 'pending' });
+  if (!request) throw new ApiError(404, 'İstək tapılmadı və ya artıq cavablandırılıb');
+  if (!user.clan || String(user.clan) !== String(request.clan)) throw new ApiError(403, 'Bu əməliyyat üçün icazəniz yoxdur');
+  const clan = await Clan.findById(request.clan);
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  need(roleOf(clan, user), 'manageRequests');
+  return { request, clan };
 };
 
 const acceptRequest = asyncHandler(async (req, res) => { // qəbul et
-  const { request, clan } = await loadMyPendingRequest(req.params.id, req.user._id); // yoxla
-  const reserved = await Clan.findOneAndUpdate({ _id: clan._id, memberCount: { $lt: MAX_MEMBERS } }, { $inc: { memberCount: 1 } }, { new: true }); // yer ayır
-  if (!reserved) throw new ApiError(409, 'Klan doludur'); // dolu
-  const claimed = await User.findOneAndUpdate({ _id: request.user, clan: null }, { $set: { clan: clan._id } }); // oyunçunu klana yaz (atomik)
-  if (!claimed) { // arada başqa klana girib
-    await Clan.updateOne({ _id: clan._id }, { $inc: { memberCount: -1 } }); // yeri geri ver
-    await ClanRequest.updateOne({ _id: request._id }, { $set: { status: 'rejected' } }); // istəyi bağla
-    throw new ApiError(409, 'Oyunçu artıq başqa klandadır'); // bildir
+  const { request, clan } = await loadPendingRequest(req.params.id, req.user);
+  let updated;
+  try {
+    updated = await addMember(clan, request.user);
+  } catch (e) {
+    if (e.message === TAKEN_MSG) await ClanRequest.updateOne({ _id: request._id }, { $set: { status: 'rejected' } }); // istəyi bağla
+    throw e;
   }
-  await ClanRequest.updateOne({ _id: request._id }, { $set: { status: 'accepted' } }); // qəbul olundu
-  await ClanRequest.updateMany({ user: request.user, status: 'pending' }, { $set: { status: 'rejected' } }); // digər gözləyən istəkləri bağla
-  socket.emitToUser(String(request.user), 'clan:accepted', { clanId: clan._id, clanName: clan.name, message: `${clan.name} klanına qəbul olundunuz` }); // oyunçuya bildir
-  res.json({ success: true, data: { accepted: true, clan: toDTO(reserved) } }); // cavab
+  await ClanRequest.updateOne({ _id: request._id }, { $set: { status: 'accepted' } });
+  socket.emitToUser(String(request.user), 'clan:accepted', { clanId: clan._id, clanName: clan.name, message: `${clan.name} klanına qəbul olundunuz` });
+  socket.emitToClan(String(clan._id), 'clan:member-joined', { userId: request.user, username: request.username });
+  res.json({ success: true, data: { accepted: true, clan: toDTO(updated) } });
 });
 
 const rejectRequest = asyncHandler(async (req, res) => { // rədd et
-  const { request, clan } = await loadMyPendingRequest(req.params.id, req.user._id); // yoxla
-  await ClanRequest.updateOne({ _id: request._id, status: 'pending' }, { $set: { status: 'rejected' } }); // rədd
-  socket.emitToUser(String(request.user), 'clan:rejected', { clanId: clan._id, clanName: clan.name, message: 'Klan sahibi tərəfindən qəbul edilmədiniz' }); // oyunçuya bildir
-  res.json({ success: true, data: { rejected: true } }); // cavab
+  const { request, clan } = await loadPendingRequest(req.params.id, req.user);
+  await ClanRequest.updateOne({ _id: request._id, status: 'pending' }, { $set: { status: 'rejected' } });
+  socket.emitToUser(String(request.user), 'clan:rejected', { clanId: clan._id, clanName: clan.name, message: 'Klan sahibi tərəfindən qəbul edilmədiniz' });
+  res.json({ success: true, data: { rejected: true } });
+});
+
+// ---------- Üzvlər və rollar ----------
+
+const members = asyncHandler(async (req, res) => { // üzvlər: rol + fərdi göstəricilər
+  const clan = await Clan.findById(req.params.id).select('leader').lean();
+  if (!clan) throw new ApiError(404, 'Klan tapılmadı');
+  const users = await User.find({ clan: req.params.id, isBanned: false }).sort({ seasonPoints: -1 }).limit(200)
+    .select('username level xp seasonPoints duelWins giftCount totalGifted clanRole clanJoinedAt').lean();
+  const data = users.map((u) => ({
+    id: u._id, username: u.username, level: u.level, role: roleOf(clan, u), seasonPoints: u.seasonPoints,
+    duelWins: u.duelWins, giftCount: u.giftCount, totalGifted: u.totalGifted, joinedAt: u.clanJoinedAt || null,
+  }));
+  data.sort((a, b) => RANK[b.role] - RANK[a.role] || b.seasonPoints - a.seasonPoints); // əvvəl rütbə, sonra xal
+  res.json({ success: true, data });
+});
+
+const setRole = asyncHandler(async (req, res) => { // rol təyin et (yalnız lider)
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'setRoles');
+  const { userId } = req.params;
+  const newRole = req.body.role;
+  if (String(userId) === String(req.user._id)) throw new ApiError(400, 'Öz rolunuzu dəyişə bilməzsiniz');
+  const target = await User.findOne({ _id: userId, clan: clan._id }).select('clanRole');
+  if (!target) throw new ApiError(404, 'Üzv tapılmadı');
+  if (newRole !== 'member' && target.clanRole !== newRole && (await User.countDocuments({ clan: clan._id, clanRole: newRole })) >= LIMITS[newRole]) {
+    throw new ApiError(409, `Klanda ən çox ${LIMITS[newRole]} ${newRole === 'deputy' ? 'köməkçi' : 'zabit'} ola bilər`);
+  }
+  await User.updateOne({ _id: userId }, { $set: { clanRole: newRole } });
+  socket.emitToClan(String(clan._id), 'clan:role-changed', { userId, role: newRole });
+  res.json({ success: true, data: { id: userId, role: newRole } });
+});
+
+const transferLeadership = asyncHandler(async (req, res) => { // liderliyi başqasına ver
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'setRoles');
+  const targetId = req.body.userId;
+  if (String(targetId) === String(req.user._id)) throw new ApiError(400, 'Siz artıq liderisiniz');
+  const target = await User.findOne({ _id: targetId, clan: clan._id, isBanned: false }).select('_id');
+  if (!target) throw new ApiError(404, 'Üzv tapılmadı');
+  const r = await Clan.updateOne({ _id: clan._id, leader: req.user._id }, { $set: { leader: target._id } }); // atomik
+  if (r.modifiedCount !== 1) throw new ApiError(409, 'Əməliyyat alınmadı, yenidən cəhd edin');
+  await User.updateOne({ _id: target._id }, { $set: { clanRole: 'leader' } });
+  await User.updateOne({ _id: req.user._id }, { $set: { clanRole: 'deputy' } }); // köhnə lider köməkçi olur
+  socket.emitToClan(String(clan._id), 'clan:leader-changed', { leaderId: target._id });
+  res.json({ success: true, data: { transferred: true } });
+});
+
+const kick = asyncHandler(async (req, res) => { // üzvü çıxar
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'kick');
+  const { userId } = req.params;
+  if (String(userId) === String(req.user._id)) throw new ApiError(400, 'Özünüzü çıxara bilməzsiniz, "Klandan çıx" istifadə edin');
+  const target = await User.findOne({ _id: userId, clan: clan._id }).select('clanRole');
+  if (!target) throw new ApiError(404, 'Üzv tapılmadı');
+  if (!outranks(role, roleOf(clan, target))) throw new ApiError(403, 'Bu üzvü çıxarmaq üçün səlahiyyətiniz çatmır');
+  const r = await User.updateOne({ _id: userId, clan: clan._id }, { $set: { clan: null, clanRole: null, clanJoinedAt: null } });
+  if (r.modifiedCount === 1) await Clan.updateOne({ _id: clan._id, memberCount: { $gt: 0 } }, { $inc: { memberCount: -1 } });
+  socket.leaveClanRoom(String(userId), String(clan._id)); // canlı otaqdan çıxar
+  socket.emitToUser(String(userId), 'clan:kicked', { clanName: clan.name, message: `${clan.name} klanından çıxarıldınız` });
+  res.json({ success: true, data: { kicked: true } });
 });
 
 const leave = asyncHandler(async (req, res) => { // klandan çıx
-  const clanId = req.user.clan; // klanım
-  if (!clanId) throw new ApiError(400, 'Klanda deyilsiniz'); // klan yoxdur
-  const clan = await Clan.findById(clanId); // klan
-  if (clan && String(clan.leader) === String(req.user._id)) { // lider isə
-    if (clan.memberCount > 1) throw new ApiError(400, 'Lider klandan çıxa bilməz (əvvəl klanda tək qalmalısınız)'); // qadağa
+  const clanId = req.user.clan;
+  if (!clanId) throw new ApiError(400, 'Klanda deyilsiniz');
+  const clan = await Clan.findById(clanId);
+  if (clan && String(clan.leader) === String(req.user._id)) {
+    if (clan.memberCount > 1) throw new ApiError(400, 'Lider klandan çıxa bilməz (əvvəl liderliyi başqasına verin və ya klanda tək qalın)');
     await Clan.deleteOne({ _id: clan._id }); // tək qalıbsa klanı sil
-    await ClanRequest.deleteMany({ clan: clan._id }); // klanın istəklərini sil
-  } else if (clan) { // adi üzvdürsə
-    await Clan.updateOne({ _id: clan._id }, { $inc: { memberCount: -1 } }); // sayı azalt
+    await Promise.all([ClanRequest.deleteMany({ clan: clan._id }), ClanAnnouncement.deleteMany({ clan: clan._id }), ClanHistory.deleteMany({ clan: clan._id })]);
+  } else if (clan) {
+    await Clan.updateOne({ _id: clan._id, memberCount: { $gt: 0 } }, { $inc: { memberCount: -1 } });
   }
-  await User.updateOne({ _id: req.user._id }, { $set: { clan: null } }); // istifadəçidən klanı götür
-  res.json({ success: true, data: { left: true } }); // cavab
+  await User.updateOne({ _id: req.user._id }, { $set: { clan: null, clanRole: null, clanJoinedAt: null } });
+  socket.leaveClanRoom(String(req.user._id), String(clanId));
+  res.json({ success: true, data: { left: true } });
 });
 
-module.exports = { list, getOne, create, join, leave, incomingRequests, myRequests, acceptRequest, rejectRequest }; // xaricə verir
+// ---------- Elanlar ----------
+
+const annDTO = (a) => ({ id: a._id, authorId: a.author, authorName: a.authorName, title: a.title, text: a.text, pinned: a.pinned, createdAt: a.createdAt });
+
+const listAnnouncements = asyncHandler(async (req, res) => { // elanlar (yalnız üzvlər)
+  const { clan } = await loadMyClan(req);
+  const items = await ClanAnnouncement.find({ clan: clan._id }).sort({ pinned: -1, createdAt: -1 }).limit(50).lean();
+  res.json({ success: true, data: items.map(annDTO) });
+});
+
+const createAnnouncement = asyncHandler(async (req, res) => { // elan yaz
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'announce');
+  const pinned = !!req.body.pinned && can(role, 'pin'); // sancmaq yalnız lider/köməkçi
+  if (pinned && (await ClanAnnouncement.countDocuments({ clan: clan._id, pinned: true })) >= 3) throw new ApiError(409, 'Ən çox 3 elan sancıla bilər');
+  const a = await ClanAnnouncement.create({ clan: clan._id, author: req.user._id, authorName: req.user.username, title: req.body.title || '', text: req.body.text, pinned });
+  socket.emitToClan(String(clan._id), 'clan:announcement', annDTO(a)); // canlı bildiriş
+  res.status(201).json({ success: true, data: annDTO(a) });
+});
+
+const deleteAnnouncement = asyncHandler(async (req, res) => { // elanı sil (müəllif və ya lider/köməkçi)
+  const { clan, role } = await loadMyClan(req);
+  const a = await ClanAnnouncement.findOne({ _id: req.params.annId, clan: clan._id });
+  if (!a) throw new ApiError(404, 'Elan tapılmadı');
+  if (String(a.author) !== String(req.user._id)) need(role, 'pin');
+  await ClanAnnouncement.deleteOne({ _id: a._id });
+  res.json({ success: true, data: { deleted: true } });
+});
+
+const pinAnnouncement = asyncHandler(async (req, res) => { // sanc / sancmanı götür
+  const { clan, role } = await loadMyClan(req);
+  need(role, 'pin');
+  if (req.body.pinned && (await ClanAnnouncement.countDocuments({ clan: clan._id, pinned: true })) >= 3) throw new ApiError(409, 'Ən çox 3 elan sancıla bilər');
+  const a = await ClanAnnouncement.findOneAndUpdate({ _id: req.params.annId, clan: clan._id }, { $set: { pinned: !!req.body.pinned } }, { new: true });
+  if (!a) throw new ApiError(404, 'Elan tapılmadı');
+  res.json({ success: true, data: annDTO(a) });
+});
+
+// ---------- Tarixçə ----------
+
+const history = asyncHandler(async (req, res) => { // döyüş / turnir / mövsüm tarixçəsi
+  const { type, page, limit } = req.valid.query;
+  if (!(await Clan.exists({ _id: req.params.id }))) throw new ApiError(404, 'Klan tapılmadı');
+  const items = await ClanHistory.find({ clan: req.params.id, ...(type ? { type } : {}) }).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean();
+  res.json({ success: true, data: items.map((h) => ({ id: h._id, type: h.type, title: h.title, result: h.result, points: h.points, data: h.data, createdAt: h.createdAt })) });
+});
+
+module.exports = {
+  list, getOne, getProfile, myClan, create, updateSettings, join, joinByCode, previewInvite, createInvite, revokeInvite, leave,
+  incomingRequests, myRequests, cancelRequest, acceptRequest, rejectRequest,
+  members, setRole, transferLeadership, kick,
+  listAnnouncements, createAnnouncement, deleteAnnouncement, pinAnnouncement, history,
+};

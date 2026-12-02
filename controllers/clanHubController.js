@@ -1,7 +1,8 @@
 const Clan = require('../models/Clan'); // klan
 const User = require('../models/User'); // istifadəçi
 const Message = require('../models/Message'); // mesaj
-const socket = require('../services/socket'); // canlı yayım
+const chatService = require('../services/chatService'); // mesaj göndərmə (blok-ə uyğun yayım)
+const blockService = require('../services/blockService'); // bloklama
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
@@ -12,14 +13,14 @@ const needClan = (req) => { // klan üzvlüyü yoxlaması (req.user hər sorğud
 
 const getChat = asyncHandler(async (req, res) => { // klan çatı tarixçəsi
   const clanId = needClan(req);
-  const items = await Message.find({ type: 'clan', clan: clanId }).sort({ createdAt: -1 }).limit(req.valid.query.limit);
+  const muted = await blockService.idsBlockedBy(req.user._id); // blokladıqlarımın mesajları gizlənir
+  const items = await Message.find({ type: 'clan', clan: clanId, sender: { $nin: muted } }).sort({ createdAt: -1 }).limit(req.valid.query.limit);
   res.json({ success: true, data: items.reverse().map(Message.toDTO) });
 });
 
 const sendChat = asyncHandler(async (req, res) => { // REST ilə klan mesajı
-  const clanId = needClan(req);
-  const dto = await Message.post({ sender: req.user._id, senderName: req.user.username, clan: clanId, text: req.body.text });
-  socket.emitToClan(String(clanId), 'chat:message', dto);
+  needClan(req);
+  const dto = await chatService.sendClan(req.user, req.body.text);
   res.status(201).json({ success: true, data: dto });
 });
 
@@ -27,9 +28,9 @@ const members = asyncHandler(async (req, res) => { // klan üzvləri
   const clanId = needClan(req);
   const [clan, users] = await Promise.all([
     Clan.findById(clanId).select('leader').lean(),
-    User.find({ clan: clanId, isBanned: false }).sort({ seasonPoints: -1 }).limit(100).select('username level seasonPoints').lean(),
+    User.find({ clan: clanId, isBanned: false }).sort({ seasonPoints: -1 }).limit(100).select('username avatarUrl level seasonPoints').lean(),
   ]);
-  res.json({ success: true, data: users.map((u) => ({ id: u._id, username: u.username, level: u.level, seasonPoints: u.seasonPoints, isLeader: !!clan && String(clan.leader) === String(u._id) })) });
+  res.json({ success: true, data: users.map((u) => ({ id: u._id, username: u.username, avatarUrl: u.avatarUrl || '', level: u.level, seasonPoints: u.seasonPoints, isLeader: !!clan && String(clan.leader) === String(u._id) })) });
 });
 
 const stats = asyncHandler(async (req, res) => { // klan statistikası

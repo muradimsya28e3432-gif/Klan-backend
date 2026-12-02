@@ -27,4 +27,7 @@ router.post('/payouts/:id/reject', validate({ params: idParams, body: z.object({
 router.post('/platform/withdraw', validate({ body: z.object({ amount: z.number().int().positive(), note: z.string().max(200).optional() }).strict() }), c.platformWithdraw); // gəlir çıxar
 router.get('/platform/withdrawals', validate({ query: z.object(paging) }), c.platformWithdrawals); // çıxarış tarixçəsi
 
+router.get('/reports', validate({ query: z.object({ ...paging, status: z.enum(['open', 'resolved', 'dismissed']).optional() }) }), c.listReports); // YENİ: mesaj şikayətləri
+router.post('/reports/:id/resolve', validate({ params: idParams, body: z.object({ action: z.enum(['resolved', 'dismissed']), note: z.string().max(200).optional(), deleteMessage: z.boolean().optional() }).strict() }), c.resolveReport); // YENİ: qərar ver
+
 module.exports = router; // xaricə verir

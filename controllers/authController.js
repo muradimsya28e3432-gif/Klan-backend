@@ -9,7 +9,7 @@ const DUMMY_HASH = bcrypt.hashSync('dummy-password-for-timing', 12); // olmayan 
 
 const signToken = (user) => jwt.sign({ sub: String(user._id) }, env.JWT_SECRET, { algorithm: 'HS256', expiresIn: env.JWT_EXPIRES_IN }); // token yaradır
 
-const publicUser = (u) => ({ id: u._id, username: u.username, role: u.role, balance: u.balance, clan: u.clan || null }); // açıq istifadəçi məlumatı
+const publicUser = (u) => ({ id: u._id, username: u.username, bio: u.bio || '', avatarUrl: u.avatarUrl || '', role: u.role, balance: u.balance, clan: u.clan || null }); // açıq istifadəçi məlumatı (bio/avatar əlavə olundu)
 
 const register = asyncHandler(async (req, res) => { // qeydiyyat
   const { username, password } = req.body; // yoxlanmış məlumat

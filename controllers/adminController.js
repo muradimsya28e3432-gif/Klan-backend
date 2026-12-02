@@ -2,6 +2,7 @@ const User = require('../models/User'); // istifadəçi
 const duelService = require('../services/duelService'); // duel
 const payoutService = require('../services/payoutService'); // çıxarışlar
 const revenueService = require('../services/revenueService'); // platforma gəliri
+const reportService = require('../services/reportService'); // mesaj şikayətləri
 const socket = require('../services/socket'); // socket
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
@@ -65,7 +66,19 @@ const platformWithdrawals = asyncHandler(async (req, res) => { // çıxarış ta
   res.json({ success: true, data: await revenueService.listWithdrawals(page, limit) }); // cavab
 });
 
+const listReports = asyncHandler(async (req, res) => { // YENİ: mesaj şikayətləri
+  const { page, limit, status } = req.valid.query;
+  res.json({ success: true, data: await reportService.listForAdmin(status, page, limit) });
+});
+
+const resolveReport = asyncHandler(async (req, res) => { // YENİ: şikayətə qərar (resolved / dismissed)
+  const { action, note, deleteMessage } = req.body;
+  const r = await reportService.resolve(req.params.id, req.user._id, action, note, !!deleteMessage);
+  res.json({ success: true, data: { id: r._id, status: r.status } });
+});
+
 module.exports = { // xaricə verir
   stats, listUsers, ban: setBan(true), unban: setBan(false), createDuel, finishDuel, // idarəetmə
   listPayouts, revealPayoutCard, approvePayout, rejectPayout, platformWithdraw, platformWithdrawals, // pul
+  listReports, resolveReport, // şikayətlər
 };

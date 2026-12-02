@@ -1,13 +1,16 @@
 const User = require('../models/User'); // istifadəçi
 const Clan = require('../models/Clan'); // klan
 const Transaction = require('../models/Transaction'); // əməliyyatlar (hədiyyələr üçün)
+const blockService = require('../services/blockService'); // bloklama
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // axtarışdakı xüsusi simvolları zərərsiz edir (ReDoS/injection qarşısı)
+const cleanLine = (s) => String(s).replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim(); // bio-da idarəedici simvollar və artıq boşluqlar olmasın
 
 const publicProfile = (u) => ({ // başqasına göstərilən təhlükəsiz profil
-  id: u._id, username: u.username, clan: u.clan && u.clan.name ? { id: u.clan._id, name: u.clan.name } : null, // ad və klan
+  id: u._id, username: u.username, bio: u.bio || '', avatarUrl: u.avatarUrl || '', // ad, bio, şəkil
+  clan: u.clan && u.clan.name ? { id: u.clan._id, name: u.clan.name } : null, // klan
   followersCount: u.followersCount, followingCount: u.followingCount, totalGifted: u.totalGifted, // statistikalar
 });
 
@@ -18,10 +21,21 @@ const getMyProfile = asyncHandler(async (req, res) => { // profilim
   res.json({ success: true, data: { ...publicProfile(user), balance: user.balance, role: user.role } }); // balans yalnız özümə
 });
 
+const updateMyProfile = asyncHandler(async (req, res) => { // YENİ: bio və profil şəklini dəyiş
+  const set = {};
+  if (req.body.bio !== undefined) set.bio = cleanLine(req.body.bio); // boş göndərilsə bio silinir
+  if (req.body.avatarUrl !== undefined) set.avatarUrl = req.body.avatarUrl; // boş göndərilsə şəkil silinir
+  const user = await User.findByIdAndUpdate(req.user._id, { $set: set }, { new: true, runValidators: true }).populate('clan', 'name');
+  res.json({ success: true, data: { ...publicProfile(user), balance: user.balance, role: user.role } });
+});
+
 const getProfile = asyncHandler(async (req, res) => { // başqasının profili
   const user = await User.findOne({ _id: req.params.id, isBanned: false }).populate('clan', 'name'); // tap
   if (!user) throw new ApiError(404, 'İstifadəçi tapılmadı'); // yoxdur
-  res.json({ success: true, data: publicProfile(user) }); // cavab
+  const isSelf = String(user._id) === String(req.user._id);
+  const rel = isSelf ? { blockedByMe: false, blockedMe: false } : await blockService.relation(req.user._id, user._id); // blok vəziyyəti
+  if (rel.blockedMe) throw new ApiError(404, 'İstifadəçi tapılmadı'); // məni bloklayıbsa profil gizlənir
+  res.json({ success: true, data: { ...publicProfile(user), blockedByMe: rel.blockedByMe } }); // cavab
 });
 
 const search = asyncHandler(async (req, res) => { // istifadəçi və klan axtarışı (hər sorğuda birbaşa MongoDB-dən)
@@ -35,13 +49,14 @@ const search = asyncHandler(async (req, res) => { // istifadəçi və klan axtar
   const wantUsers = type === 'all' || type === 'users'; // istifadəçilər istənilir?
   const wantClans = type === 'all' || type === 'clans'; // klanlar istənilir?
 
-  const userFilter = { isBanned: false, _id: { $ne: req.user._id }, ...(hasTerm ? { usernameLower: rx } : {}) }; // özüm və bloklananlar xaric; söz varsa uyğunluq
+  const related = wantUsers ? await blockService.idsRelated(req.user._id) : []; // YENİ: hər iki istiqamətdə bloklular nəticədə çıxmır
+  const userFilter = { isBanned: false, _id: { $nin: [req.user._id, ...related] }, ...(hasTerm ? { usernameLower: rx } : {}) }; // özüm, bloklananlar və bloklayanlar xaric
   const clanFilter = hasTerm ? { nameLower: rx } : {}; // söz yoxdursa bütün klanlar
 
   const [users, clans, me] = await Promise.all([ // paralel sorğular
     wantUsers
       ? User.find(userFilter) // users kolleksiyasından
-        .select('username usernameLower clan followersCount followingCount totalGifted')
+        .select('username usernameLower bio avatarUrl clan followersCount followingCount totalGifted')
         .sort(hasTerm ? {} : { followersCount: -1, createdAt: -1 }) // boş axtarışda ən populyarlar əvvəl gəlsin
         .limit(fetchSize).populate('clan', 'name').lean()
       : [],
@@ -79,6 +94,7 @@ const toggleFollow = asyncHandler(async (req, res) => { // izlə / izləmədən 
   const targetId = req.params.id; // hədəf
   if (String(me) === targetId) throw new ApiError(400, 'Özünüzü izləyə bilməzsiniz'); // özünü izləmə
   if (!(await User.exists({ _id: targetId, isBanned: false }))) throw new ApiError(404, 'İstifadəçi tapılmadı'); // hədəf varmı
+  await blockService.assertCanInteract(me, targetId); // YENİ: blok varsa izləmək olmaz (blok edəndə izləmə onsuz da silinir)
   const added = await User.updateOne({ _id: me, following: { $ne: targetId } }, { $addToSet: { following: targetId }, $inc: { followingCount: 1 } }); // atomik əlavə
   if (added.modifiedCount === 1) { // yeni izləmədirsə
     await User.updateOne({ _id: targetId }, { $inc: { followersCount: 1 } }); // hədəfin izləyicisini artır
@@ -91,18 +107,18 @@ const toggleFollow = asyncHandler(async (req, res) => { // izlə / izləmədən 
 
 // ---------- Profil siyahıları ----------
 
-const listShape = (u) => ({ id: u._id, username: u.username, clan: u.clan && u.clan.name ? { id: u.clan._id, name: u.clan.name } : null }); // siyahı üçün qısa format
+const listShape = (u) => ({ id: u._id, username: u.username, avatarUrl: u.avatarUrl || '', clan: u.clan && u.clan.name ? { id: u.clan._id, name: u.clan.name } : null }); // siyahı üçün qısa format
 
 const myFollowers = asyncHandler(async (req, res) => { // məni izləyənlər
   const users = await User.find({ following: req.user._id, isBanned: false }) // following massivində mənim ID-m olanlar
-    .select('username clan').sort({ createdAt: -1 }).limit(LIST_LIMIT).populate('clan', 'name').lean(); // siyahı
+    .select('username avatarUrl clan').sort({ createdAt: -1 }).limit(LIST_LIMIT).populate('clan', 'name').lean(); // siyahı
   res.json({ success: true, data: users.map(listShape) }); // cavab
 });
 
 const myFollowing = asyncHandler(async (req, res) => { // mənim izlədiklərim
   const me = await User.findById(req.user._id).select('following').lean(); // izlədiyim ID-lər
   const ids = ((me && me.following) || []).slice(-LIST_LIMIT); // sonuncu 100 (massivdə sonra əlavə olunan axırdadır)
-  const users = await User.find({ _id: { $in: ids }, isBanned: false }).select('username clan').populate('clan', 'name').lean(); // istifadəçilər
+  const users = await User.find({ _id: { $in: ids }, isBanned: false }).select('username avatarUrl clan').populate('clan', 'name').lean(); // istifadəçilər
   const order = new Map(ids.map((id, i) => [String(id), i])); // əlavə olunma sırası
   users.sort((a, b) => order.get(String(b._id)) - order.get(String(a._id))); // yenilər əvvəl
   res.json({ success: true, data: users.map(listShape) }); // cavab
@@ -121,4 +137,4 @@ const myGifts = asyncHandler(async (req, res) => { // atdığım hədiyyələr
   }); // cavab
 });
 
-module.exports = { getMyProfile, getProfile, search, toggleFollow, myFollowers, myFollowing, myGifts }; // xaricə verir
+module.exports = { getMyProfile, updateMyProfile, getProfile, search, toggleFollow, myFollowers, myFollowing, myGifts }; // xaricə verir

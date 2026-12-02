@@ -2,6 +2,7 @@ const Season = require('../models/Season'); // mövsüm
 const User = require('../models/User'); // istifadəçi
 const Clan = require('../models/Clan'); // klan
 const progression = require('./progressionService'); // medal vermək üçün
+const clanService = require('./clanService'); // klan nəticələri və kubokları
 
 const MEDAL_XP = { 1: 200, 2: 100, 3: 50 }; // yerə görə XP
 
@@ -29,6 +30,9 @@ async function endSeason() { // mövsümü bitirir: medallar, sıfırlama, yeni 
 
   await Season.updateOne({ _id: season._id }, { $set: { winners, topClan: clan ? { clan: clan._id, name: clan.name, points: clan.points } : undefined } }); // nəticəni yaz
   for (const w of winners) await progression.unlock(w.user, `medal:${season.number}:${w.place}`, MEDAL_XP[w.place]); // medallar
+
+  try { await clanService.recordSeasonResults(season); } // YENİ: klan tarixçəsi + kuboklar (xallar sıfırlanmazdan əvvəl)
+  catch (e) { console.error('⚠️ Klan mövsüm nəticəsi xətası:', e.message); } // mövsümün bitməsini pozmasın
 
   await User.updateMany({}, { $set: { seasonPoints: 0 } }); // sıfırla
   await Clan.updateMany({}, { $set: { points: 0 } }); // sıfırla

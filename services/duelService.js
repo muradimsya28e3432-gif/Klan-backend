@@ -5,6 +5,7 @@ const Transaction = require('../models/Transaction'); // əməliyyatlar
 const walletService = require('./walletService'); // pul əməliyyatları
 const revenueService = require('./revenueService'); // platforma gəliri
 const progression = require('./progressionService'); // YENİ: XP / reytinq / nailiyyət
+const clanService = require('./clanService'); // YENİ: klan döyüş tarixçəsi
 const socket = require('./socket'); // real vaxt bildirişləri
 const { getGift } = require('../utils/gifts'); // hədiyyə qiymətləri
 const ApiError = require('../utils/ApiError'); // xəta sinfi

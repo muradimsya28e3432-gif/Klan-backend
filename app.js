@@ -35,11 +35,13 @@ app.use(express.json({ limit: '10kb', verify: (req, res, buf) => { req.rawBody =
 app.get('/health', (req, res) => res.json({ success: true, status: 'ok' })); // sağlamlıq yoxlaması
 
 app.use('/api/auth', require('./routers/authRouter')); // giriş/qeydiyyat
-app.use('/api/home', require('./routers/homeRouter')); // YENİ: Ana səhifə (aktiv duel, göstəricilər, bildiriş sayğacları)
+app.use('/api/home', require('./routers/homeRouter')); // Ana səhifə (aktiv duel, göstəricilər, bildiriş sayğacları)
 app.use('/api/users', require('./routers/userRouter')); // istifadəçilər (profil, axtarış, izləmə)
 app.use('/api/clans', require('./routers/clanRouter')); // klanlar
 app.use('/api/duels', require('./routers/duelRouter')); // döyüşlər + hədiyyələr
-app.use('/api/chat', require('./routers/chatRouter')); // mesajlar
+app.use('/api/chat', require('./routers/chatRouter')); // mesajlar (+ oxunmamış, oxundu, şikayət)
+app.use('/api/groups', require('./routers/groupRouter')); // YENİ: qrup çatları
+app.use('/api/blocks', require('./routers/blockRouter')); // YENİ: istifadəçi bloklama
 app.use('/api/wallet', require('./routers/walletRouter')); // pul kisəsi: balans və çıxarış
 app.use('/api/payments', require('./routers/paymentRouter')); // ödənişlər
 app.use('/api/friends', require('./routers/friendRouter')); // dostluq (İcma)
