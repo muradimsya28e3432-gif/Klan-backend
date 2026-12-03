@@ -24,7 +24,7 @@ const getPrivate = asyncHandler(async (req, res) => { // iki nəfər arasındak�
   res.json({ success: true, data: items.reverse().map(Message.toDTO) });
 });
 
-const conversations = asyncHandler(async (req, res) => { // YENİ: şəxsi söhbətlər siyahısı (son mesaj + oxunmamış say)
+const conversations = asyncHandler(async (req, res) => { // şəxsi söhbətlər siyahısı (son mesaj + oxunmamış say)
   const me = req.user._id;
   const { limit } = req.valid.query;
   const muted = await blockService.idsBlockedBy(me);
@@ -49,8 +49,9 @@ const conversations = asyncHandler(async (req, res) => { // YENİ: şəxsi söhb
 });
 
 const send = asyncHandler(async (req, res) => { // REST ilə mesaj (socket işləməzsə)
-  const { text, to } = req.body;
-  const dto = to ? await chatService.sendPrivate(req.user, to, text) : await chatService.sendGlobal(req.user, text);
+  const { text, to, scope } = req.body;
+  const isPrivate = scope ? scope === 'private' : !!to; // YENİ: açıq scope; router "private + to yoxdur" halını artıq rədd edir
+  const dto = isPrivate ? await chatService.sendPrivate(req.user, to, text) : await chatService.sendGlobal(req.user, text);
   res.status(201).json({ success: true, data: dto });
 });
 
@@ -67,7 +68,7 @@ const reportMessage = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data });
 });
 
-const deleteMessage = asyncHandler(async (req, res) => { // YENİ: öz mesajını sil (moderator/admin istənilən mesajı)
+const deleteMessage = asyncHandler(async (req, res) => { // öz mesajını sil (moderator/admin istənilən mesajı)
   const data = await chatService.deleteMessage(req.user, req.params.id);
   if (data.byStaff) require('../services/auditService').log(req, 'chat.delete', { targetType: 'message', targetId: req.params.id, meta: data.message });
   res.json({ success: true, data: { deleted: true } });

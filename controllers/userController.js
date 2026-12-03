@@ -3,19 +3,19 @@ const mongoose = require('mongoose'); // ID
 const User = require('../models/User'); // istifadəçi
 const Clan = require('../models/Clan'); // klan
 const Transaction = require('../models/Transaction'); // hədiyyə əməliyyatları
-const Duel = require('../models/Duel'); // YENİ: gedən şəhər duelləri
-const env = require('../config/env'); // YENİ: şəhər dəyişmə müddəti
+const Duel = require('../models/Duel'); // gedən şəhər duelləri
+const env = require('../config/env'); // şəhər dəyişmə müddəti
 const Friendship = require('../models/Friendship'); // dostluq vəziyyəti
 const blockService = require('../services/blockService'); // bloklama
 const progression = require('../services/progressionService'); // izləyici nailiyyəti
 const shopService = require('../services/shopService'); // kosmetika
-const idService = require('../services/idService'); // YENİ: ID ilə axtarış
-const privacyService = require('../services/privacyService'); // YENİ: parametrlər
+const idService = require('../services/idService'); // ID ilə axtarış
+const privacyService = require('../services/privacyService'); // parametrlər
 const socket = require('../services/socket'); // bütün cihazlardan çıxış
-const sessionService = require('../services/sessionService'); // YENİ: cihazlar / sessiyalar
-const notificationService = require('../services/notificationService'); // YENİ: təhlükəsizlik bildirişi
-const { canonical } = require('../utils/cities'); // YENİ: şəhər
-const { signToken } = require('../utils/token'); // YENİ: yeni token
+const sessionService = require('../services/sessionService'); // cihazlar / sessiyalar
+const notificationService = require('../services/notificationService'); // təhlükəsizlik bildirişi
+const { canonical } = require('../utils/cities'); // şəhər
+const { signToken } = require('../utils/token'); // yeni token
 const ApiError = require('../utils/ApiError'); // xəta sinfi
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
@@ -26,7 +26,7 @@ const PROFILE_FIELDS = 'publicId username usernameLower bio avatarUrl country ci
 
 const clanRoleOf = (u) => (u.clan && u.clan.leader && String(u.clan.leader) === String(u._id) ? 'leader' : u.clanRole || (u.clan ? 'member' : null));
 
-const publicProfile = (u, isSelf = false) => { // başqasına göstərilən təhlükəsiz profil (YENİ: ölkə, klan rolu, seriya, məkan məxfiliyi)
+const publicProfile = (u, isSelf = false) => { // başqasına göstərilən təhlükəsiz profil
   const showLocation = isSelf || privacyService.settingsOf(u).showLocation;
   const battles = (u.battleWins || 0) + (u.battleLosses || 0) + (u.battleDraws || 0);
   return {
@@ -44,6 +44,22 @@ const publicProfile = (u, isSelf = false) => { // başqasına göstərilən təh
   };
 };
 
+// YENİ (PDF §10 "Axtarış"): dostluq vəziyyəti + məxfiliyə görə icazəli hərəkətlər (frontend düymələri buna görə göstərir)
+const friendStatusOf = (fr, me) => {
+  if (!fr) return { status: 'none', requestId: null };
+  const status = fr.status === 'accepted' ? 'friends' : String(fr.requester) === String(me) ? 'outgoing' : 'incoming';
+  return { status, requestId: fr.status === 'pending' ? fr._id : null };
+};
+const actionsFor = (u, friend, followed) => {
+  const s = privacyService.settingsOf(u);
+  const can = (key) => s[key] === 'everyone' || (s[key] === 'friends' && friend.status === 'friends');
+  return {
+    followed, friend,
+    canFollow: true, canFriendRequest: friend.status === 'none',
+    canMessage: can('privateMessages'), canChallenge: can('battleChallenges'), canGift: can('userGifts'),
+  };
+};
+
 const LIST_LIMIT = 100;
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -53,13 +69,13 @@ const ownProfile = (user) => {
   const until = cityLockedUntil(user);
   return {
     ...publicProfile(user, true), balance: user.balance, role: user.role, xp: user.xp, settings: privacyService.settingsOf(user),
-    notify: notificationService.settingsOf(user), // YENİ: bildiriş parametrləri
-    security: { emailVerified: !!user.emailVerified, phoneVerified: !!user.phoneVerified, twoFactorEnabled: !!user.twoFactorEnabled }, // YENİ
-    cityChangeableAt: until && until > new Date() ? until : null, // YENİ: şəhəri nə vaxt dəyişmək olar (null = indi)
+    notify: notificationService.settingsOf(user),
+    security: { emailVerified: !!user.emailVerified, phoneVerified: !!user.phoneVerified, twoFactorEnabled: !!user.twoFactorEnabled },
+    cityChangeableAt: until && until > new Date() ? until : null,
   };
 };
 
-async function assertCityChangeAllowed(userId) { // YENİ: şəhər təmsilçiliyi pozulmasın
+async function assertCityChangeAllowed(userId) { // şəhər təmsilçiliyi pozulmasın
   const cur = await User.findById(userId).select('city cityChangedAt').lean();
   const until = cityLockedUntil(cur);
   if (until && until > new Date()) throw new ApiError(429, `Şəhəri ${until.toISOString().slice(0, 10)} tarixindən sonra dəyişə bilərsiniz`);
@@ -78,23 +94,23 @@ const getMyProfile = asyncHandler(async (req, res) => {
 
 const updateMyProfile = asyncHandler(async (req, res) => { // bio, şəkil, ölkə, şəhər
   const set = {};
-  if (req.body.country !== undefined) set.country = String(req.body.country).toUpperCase(); // YENİ: ISO kodu (AZ, TR ...)
+  if (req.body.country !== undefined) set.country = String(req.body.country).toUpperCase();
   if (req.body.bio !== undefined) set.bio = cleanLine(req.body.bio);
   if (req.body.avatarUrl !== undefined) set.avatarUrl = req.body.avatarUrl;
   if (req.body.city !== undefined) {
     const next = req.body.city === '' ? '' : canonical(req.body.city);
     if (next === null) throw new ApiError(400, 'Şəhər siyahıda yoxdur');
-    if (next !== (req.user.city || '')) { // YENİ: şəhər dəyişirsə — müddət və gedən duel yoxlaması
+    if (next !== (req.user.city || '')) { // şəhər dəyişirsə — müddət və gedən duel yoxlaması
       const cur = await assertCityChangeAllowed(req.user._id);
       set.city = next;
-      if (cur.city) set.cityChangedAt = new Date(); // ilk seçim sayılmır, sonrakı dəyişikliklər məhdudlaşır
+      if (cur.city) set.cityChangedAt = new Date(); // ilk seçim sayılmır
     }
   }
   const user = await User.findByIdAndUpdate(req.user._id, { $set: set }, { new: true, runValidators: true }).populate('clan', 'name leader');
   res.json({ success: true, data: ownProfile(user) });
 });
 
-// ---------- YENİ: parametrlər ----------
+// ---------- parametrlər ----------
 
 const getSettings = asyncHandler(async (req, res) => {
   res.json({ success: true, data: privacyService.settingsOf(req.user) });
@@ -113,17 +129,17 @@ const changePassword = asyncHandler(async (req, res) => { // köhnə şifrə + y
   if (req.body.currentPassword === req.body.newPassword) throw new ApiError(400, 'Yeni şifrə köhnəsindən fərqli olmalıdır');
   const passwordHash = await bcrypt.hash(req.body.newPassword, 12);
   const fresh = await User.findByIdAndUpdate(user._id, { $set: { passwordHash, failedLogins: 0, lockUntil: null }, $inc: { tokenVersion: 1 } }, { new: true }).select('tokenVersion');
-  socket.disconnectUser(String(user._id)); // köhnə socket bağlantıları
-  await sessionService.revokeAll(user._id); // YENİ: bütün cihazların sessiyası bağlanır
-  const { sid } = await sessionService.create(fresh, req); // bu cihaz üçün yeni sessiya
+  socket.disconnectUser(String(user._id));
+  await sessionService.revokeAll(user._id);
+  const { sid } = await sessionService.create(fresh, req);
   notificationService.notify(user._id, { category: 'security', type: 'password_changed', title: 'Şifrəniz dəyişdirildi', body: 'Siz etməmisinizsə dərhal dəstəyə müraciət edin.' }).catch(() => {});
-  res.json({ success: true, data: { token: signToken(fresh, { sid }) } }); // bu cihaz üçün yeni token
+  res.json({ success: true, data: { token: signToken(fresh, { sid }) } });
 });
 
 const logoutAll = asyncHandler(async (req, res) => { // bütün cihazlardan çıx
   const fresh = await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } }, { new: true }).select('tokenVersion');
   socket.disconnectUser(String(req.user._id));
-  await sessionService.revokeAll(req.user._id); // YENİ
+  await sessionService.revokeAll(req.user._id);
   const { sid } = await sessionService.create(fresh, req);
   res.json({ success: true, data: { token: signToken(fresh, { sid }) } });
 });
@@ -149,10 +165,7 @@ const getProfile = asyncHandler(async (req, res) => { // başqasının profili
       Friendship.findOne({ pairKey: Friendship.makeKey(req.user._id, user._id) }).lean(),
     ]);
     followed = !!f;
-    if (fr) {
-      const status = fr.status === 'accepted' ? 'friends' : String(fr.requester) === String(req.user._id) ? 'outgoing' : 'incoming';
-      friend = { status, requestId: fr.status === 'pending' ? fr._id : null };
-    }
+    friend = friendStatusOf(fr, req.user._id);
   }
   const s = privacyService.settingsOf(user);
   const can = (key) => isSelf || s[key] === 'everyone' || (s[key] === 'friends' && friend.status === 'friends');
@@ -160,12 +173,12 @@ const getProfile = asyncHandler(async (req, res) => { // başqasının profili
     ...publicProfile(user, isSelf), isSelf, blockedByMe: rel.blockedByMe, followed, friend,
     permissions: {
       message: can('privateMessages'), challenge: can('battleChallenges'), gift: can('userGifts'), viewGifts: isSelf || s.showGiftCollection,
-      viewFriends: can('showFriends'), viewAchievements: isSelf || s.showAchievements, // YENİ
+      viewFriends: can('showFriends'), viewAchievements: isSelf || s.showAchievements,
     },
   } });
 });
 
-const getByPublicId = asyncHandler(async (req, res) => { // YENİ: ID ilə profil (U...) və ya klan (K...)
+const getByPublicId = asyncHandler(async (req, res) => { // ID ilə profil (U...) və ya klan (K...)
   const code = req.params.code.toUpperCase();
   if (idService.USER_ID_RE.test(code)) {
     const u = await User.findOne({ publicId: code, isBanned: false }).select('_id').lean();
@@ -211,7 +224,7 @@ const search = asyncHandler(async (req, res) => { // istifadəçi və klan axtar
         .limit(fetchSize).populate('clan', 'name leader').lean()
       : [],
     wantClans
-      ? Clan.find(clanFilter).select('publicId name nameLower memberCount leader logoUrl rating totalPoints')
+      ? Clan.find(clanFilter).select('publicId name nameLower memberCount leader logoUrl rating totalPoints joinPolicy')
         .sort(hasTerm ? {} : { memberCount: -1, createdAt: -1 })
         .limit(fetchSize).populate('leader', 'username').lean()
       : [],
@@ -221,10 +234,19 @@ const search = asyncHandler(async (req, res) => { // istifadəçi və klan axtar
   const followingSet = new Set(((me && me.following) || []).map(String));
   const myClan = req.user.clan ? String(req.user.clan) : null;
 
-  const userList = users
+  const picked = users
     .sort((a, b) => rank(a.usernameLower) - rank(b.usernameLower) || b.followersCount - a.followersCount)
-    .slice(0, limit)
-    .map((u) => ({ ...publicProfile(u), followed: followingSet.has(String(u._id)) }));
+    .slice(0, limit);
+  const friendships = picked.length // YENİ: bir sorğuda bütün nəticələrin dostluq vəziyyəti
+    ? await Friendship.find({ pairKey: { $in: picked.map((u) => Friendship.makeKey(req.user._id, u._id)) } }).select('pairKey requester status').lean()
+    : [];
+  const frByKey = new Map(friendships.map((f) => [f.pairKey, f]));
+
+  const userList = picked.map((u) => {
+    const followed = followingSet.has(String(u._id));
+    const friend = friendStatusOf(frByKey.get(Friendship.makeKey(req.user._id, u._id)), req.user._id);
+    return { ...publicProfile(u), followed, actions: actionsFor(u, friend, followed) };
+  });
 
   const clanList = clans
     .sort((a, b) => rank(a.nameLower) - rank(b.nameLower) || b.memberCount - a.memberCount)
@@ -233,6 +255,7 @@ const search = asyncHandler(async (req, res) => { // istifadəçi və klan axtar
       id: c._id, publicId: c.publicId || null, name: c.name, memberCount: c.memberCount, logoUrl: c.logoUrl || '', rating: c.rating ?? 1000,
       leader: c.leader && c.leader.username ? c.leader.username : null,
       joined: myClan === String(c._id),
+      joinPolicy: c.joinPolicy || 'request', // YENİ: "Qoşul / Müraciət et / Yalnız kodla" düyməsi üçün
     }));
 
   res.json({ success: true, data: { users: userList, clans: clanList, matchedBy: byId ? 'id' : hasTerm ? 'name' : 'all' } });
@@ -247,7 +270,7 @@ const toggleFollow = asyncHandler(async (req, res) => { // izlə / izləmədən 
   const added = await User.updateOne({ _id: me, following: { $ne: targetId } }, { $addToSet: { following: targetId }, $inc: { followingCount: 1 } });
   if (added.modifiedCount === 1) {
     await User.updateOne({ _id: targetId }, { $inc: { followersCount: 1 } });
-    await progression.checkUser(targetId).catch((e) => console.error('⚠️ Nailiyyət yoxlaması:', e.message)); // "Populyar" nailiyyəti
+    await progression.checkUser(targetId).catch((e) => console.error('⚠️ Nailiyyət yoxlaması:', e.message));
     socket.emitToUser(String(targetId), 'user:followed', { userId: me, username: req.user.username });
     return res.json({ success: true, data: { followed: true } });
   }
@@ -305,7 +328,7 @@ const myGifts = asyncHandler(async (req, res) => { // döyüşlərə atdığım 
   });
 });
 
-// ---------- YENİ: başqasının dost siyahısı və nailiyyətləri (məxfilik nəzərə alınır) ----------
+// ---------- başqasının dost siyahısı və nailiyyətləri (məxfilik nəzərə alınır) ----------
 
 const userFriends = asyncHandler(async (req, res) => {
   const { user, isSelf } = await loadVisible(req.user._id, req.params.id);

@@ -1,16 +1,16 @@
 const mongoose = require('mongoose'); // ID yoxlaması
 const User = require('../models/User'); // istifadəçi
 const Clan = require('../models/Clan'); // klan
-const ChatGroup = require('../models/ChatGroup'); // YENİ: komandalar
-const Tournament = require('../models/Tournament'); // YENİ: turnir medalları üçün
+const ChatGroup = require('../models/ChatGroup'); // komandalar
+const Tournament = require('../models/Tournament'); // turnir medalları üçün
 const UserAchievement = require('../models/UserAchievement'); // nailiyyətlər
 const { ACHIEVEMENTS } = require('../utils/achievements'); // kataloq
 const { xpForLevel } = require('../services/progressionService'); // səviyyə düsturu
 const seasonService = require('../services/seasonService'); // mövsüm
-const shopService = require('../services/shopService'); // YENİ: kosmetika
+const shopService = require('../services/shopService'); // kosmetika
 const clanService = require('../services/clanService'); // klan səviyyəsi
 const cityService = require('../services/cityService'); // şəhər reytinqi
-const ledgerService = require('../services/ledgerService'); // YENİ: xal tarixçəsi, gündəlik / həftəlik / aylıq cədvəllər
+const ledgerService = require('../services/ledgerService'); // xal tarixçəsi, gündəlik / həftəlik / aylıq cədvəllər
 const asyncHandler = require('../utils/asyncHandler'); // async sarğı
 
 const myProgress = asyncHandler(async (req, res) => {
@@ -24,9 +24,9 @@ const myProgress = asyncHandler(async (req, res) => {
   res.json({ success: true, data: {
     xp: u.xp, level: u.level, currentLevelXp: xpForLevel(u.level), nextLevelXp: xpForLevel(u.level + 1),
     seasonPoints: u.seasonPoints, seasonRank: seasonRank + 1, duelWins: u.duelWins, giftCount: u.giftCount, friendsCount: u.friendsCount,
-    rating: u.rating ?? 1000, ratingRank: ratingRank === null ? null : ratingRank + 1, // YENİ
+    rating: u.rating ?? 1000, ratingRank: ratingRank === null ? null : ratingRank + 1,
     battles: { wins: u.battleWins || 0, losses: u.battleLosses || 0, draws: u.battleDraws || 0 }, tournamentWins: u.tournamentWins || 0,
-    winStreak: u.winStreak || 0, bestWinStreak: u.bestWinStreak || 0, // YENİ: ardıcıl qələbə seriyası
+    winStreak: u.winStreak || 0, bestWinStreak: u.bestWinStreak || 0,
   } });
 });
 
@@ -49,7 +49,7 @@ const achievements = asyncHandler(async (req, res) => { // nailiyyətlər, mövs
   res.json({ success: true, data: { achievements: catalog, medals, tournamentMedals } });
 });
 
-const BY = { season: 'seasonPoints', level: 'xp', gifted: 'totalGifted', rating: 'rating', battles: 'battleWins', streak: 'bestWinStreak' }; // icazəli sıralamalar (YENİ: streak)
+const BY = { season: 'seasonPoints', level: 'xp', gifted: 'totalGifted', rating: 'rating', battles: 'battleWins', streak: 'bestWinStreak' }; // icazəli sıralamalar
 
 const leaderboardUsers = asyncHandler(async (req, res) => {
   const { by, limit } = req.valid.query;
@@ -66,7 +66,7 @@ const leaderboardUsers = asyncHandler(async (req, res) => {
   })) });
 });
 
-const CLAN_BY = { season: 'points', total: 'totalPoints', rating: 'rating', streak: 'bestWinStreak', fund: 'fundTotal' }; // YENİ: seriya, klan fondu
+const CLAN_BY = { season: 'points', total: 'totalPoints', rating: 'rating', streak: 'bestWinStreak', fund: 'fundTotal' };
 
 const leaderboardClans = asyncHandler(async (req, res) => {
   const { by, limit } = req.valid.query;
@@ -81,7 +81,7 @@ const leaderboardClans = asyncHandler(async (req, res) => {
   })) });
 });
 
-const leaderboardTeams = asyncHandler(async (req, res) => { // YENİ: komanda (qrup) reytinqi
+const leaderboardTeams = asyncHandler(async (req, res) => { // komanda (qrup) reytinqi
   const { by, limit } = req.valid.query;
   const field = by === 'wins' ? 'wins' : 'rating';
   const teams = await ChatGroup.find({ $or: [{ wins: { $gt: 0 } }, { losses: { $gt: 0 } }, { draws: { $gt: 0 } }] })
@@ -92,8 +92,12 @@ const leaderboardTeams = asyncHandler(async (req, res) => { // YENİ: komanda (q
   })) });
 });
 
-const leaderboardCities = asyncHandler(async (req, res) => { // YENİ: şəhər reytinqi (duellər + oyunçular)
-  const { by, limit } = req.valid.query;
+const leaderboardCities = asyncHandler(async (req, res) => { // şəhər reytinqi (YENİ: period=day|week|month)
+  const { by, period, limit } = req.valid.query;
+  if (period && period !== 'all') {
+    const r = await cityService.periodLeaderboard(period, by, limit);
+    return res.json({ success: true, data: r.items, meta: { period: r.period, since: r.since } });
+  }
   res.json({ success: true, data: await cityService.leaderboard(by, limit) });
 });
 
@@ -102,21 +106,21 @@ const season = asyncHandler(async (req, res) => {
   res.json({ success: true, data: { active: { number: active.number, startedAt: active.startedAt }, past: past.filter((s) => s.status === 'ended') } });
 });
 
-const seasonArchive = asyncHandler(async (req, res) => { // YENİ: bütün bitmiş mövsümlər
+const seasonArchive = asyncHandler(async (req, res) => { // bütün bitmiş mövsümlər
   res.json({ success: true, data: await seasonService.archive(req.valid.query) });
 });
 
-const seasonDetail = asyncHandler(async (req, res) => { // YENİ: mövsüm səhifəsi
+const seasonDetail = asyncHandler(async (req, res) => { // mövsüm səhifəsi
   res.json({ success: true, data: await seasonService.detail(req.valid.params.number, req.user) });
 });
 
-// ---------- YENİ: gündəlik / həftəlik / aylıq reytinq (Bakı vaxtı) ----------
+// ---------- gündəlik / həftəlik / aylıq reytinq (Bakı vaxtı) ----------
 const leaderboardPeriod = asyncHandler(async (req, res) => {
   const { type, period, kind, limit } = req.valid.query;
   res.json({ success: true, data: await ledgerService.periodLeaderboard({ ownerType: type, period, kind, limit }) });
 });
 
-// ---------- YENİ: mənim xal / XP / reytinq tarixçəm ----------
+// ---------- mənim xal / XP / reytinq tarixçəm ----------
 const pointHistory = asyncHandler(async (req, res) => {
   const { kind, page, limit } = req.valid.query;
   res.json({ success: true, data: await ledgerService.history(req.user._id, { kind, page, limit }) });
